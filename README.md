@@ -45,7 +45,7 @@ The pipeline never writes into the real repo and never pushes. It hands back a p
 
 These are the product calls behind the build. Each one came from a failure I saw or expected.
 
-1. **Never trust a model's own verdict.** Code is judged by the app's tests and by a second model that reviews the diff. In the benchmark, models are judged by the app's original tests, so editing tests cannot pass.
+1. **Never trust a model's own verdict.** Code is judged by the app's tests and by a second model that reviews the diff. A critical or major review issue blocks the change, and so does a review that fails to run. In the benchmark, models are judged by the app's original tests, so editing tests cannot pass.
 2. **Never depend on one free model.** Builders run as a fallback chain. A model that hits a limit, goes offline or fails within seconds is skipped and reported, never retried in a loop.
 3. **Evidence over opinion.** Builders are chosen by benchmark scores: fix rate shown next to regression rate, only for runs that finished.
 4. **Costs are logged, never guessed.** Every call records stage, model, time and tokens. An unknown price shows as n/a, not an estimate.
@@ -82,7 +82,6 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 - The `change` gates have no browser check yet, so frontend changes still need a manual look.
 - OpenCode does not report token counts, so those show as n/a in usage reports.
 - The free OpenCode models appear to share one allowance, so the overnight queue waits when all of them are blocked.
-- If the reviewer call fails, a change can still be marked ready; the report then says "Review skipped". A failed review should block it.
 - gpt-oss-120b on Groq is both the last builder fallback and the reviewer's fallback. Only when both fallbacks are used at once do builder and reviewer end up the same model.
 - Muse Ember is the reviewer on the strength of public benchmarks for its earlier version; it has not yet been scored on this repo's own review cases.
 - The `change` gates do not run the security scan yet. CI runs it on every push.

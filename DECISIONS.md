@@ -28,3 +28,5 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-12-17: Muse Spark 1.3 (free on OpenCode) is the change reviewer, Groq gpt-oss-120b its fallback. Kept out of the builder chain so a model never reviews its own work. His words: "you have to fit spark muse in this setup now".
 - 2026-12-17: He asked for a second OpenCode account; not done, OpenCode's terms forbid multiple accounts to get round usage limits.
 - 2026-12-17: Reviewer model is Muse Ember 1.1 (opencode/muse-ember-1.1-free): his OpenCode free list has no Muse Spark.
+- 2026-12-17: Major review issues block a change, as do critical ones. A review that was asked for but failed also blocks. Only an explicit --no-review run skips the review.
+- 2026-12-17: Evals (red team vs blue team) approved. Phase 1 reviewer eval and Phase 2 red-team generator go ahead; Phase 3 (builder on poisoned repos) parked until a sealed sandbox exists. Scoring: catch rate with false alarms, a catch needs the right file and problem.

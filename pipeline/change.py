@@ -43,6 +43,8 @@ MAX_DIFF_CHARS = 24000
 GATE_TIMEOUT = 900
 PYTHON_VERSION = "3.12"
 REVIEW_PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "change_review.md"
+# Review verdicts that stop a change: "block" (critical issue) and "fix" (major issue).
+BLOCKING_VERDICTS = {"block", "fix"}
 
 # Network and certificate settings only. Never app secrets such as DATABASE_URL.
 PASSTHROUGH = (
@@ -68,6 +70,7 @@ class ChangeResult:
     issues: list[Issue] = field(default_factory=list)
     review_verdict: str = "skipped"
     review_error: str = ""
+    review_blocked: bool = False
     changed: list[str] = field(default_factory=list)
     patch_path: Path | None = None
     report_path: Path | None = None
@@ -261,6 +264,12 @@ def render_report(
     usage_calls = usage_calls or []
     lines = [f"# Change report {run_id}", "", "## Request", "", request.strip(), "", "## Verdict", ""]
     lines.append("READY to apply" if result.ready else "NOT READY. Do not apply this patch.")
+    if result.review_error and result.review_blocked:
+        lines += ["", "The review failed, so the change is not ready. Run it again, or review the patch yourself."]
+    elif result.review_verdict == "fix":
+        lines += ["", "The reviewer found a major issue. Fix it first, or apply the patch yourself after checking it."]
+    elif result.review_verdict == "block":
+        lines += ["", "The reviewer found a critical issue."]
     lines += ["", "## Checks", ""]
     for gate in result.gates:
         lines.append(f"- {'pass' if gate.ok else 'FAIL'}: {gate.name}")
@@ -384,7 +393,11 @@ def run_change(
                 result.review_verdict = "skipped"
                 result.review_error = str(err)[:300]
     result.usage_totals = usage.totals(recorder.calls)
-    result.ready = all(g.ok for g in gates) and result.review_verdict != "block"
+    # Decided 17 Dec 2026: critical and major issues block, and so does a review that was
+    # asked for but failed. Only an explicit --no-review run (llm is None) skips the review.
+    review_failed = llm is not None and bool(patch) and not stopped and result.review_verdict == "skipped"
+    result.review_blocked = review_failed or result.review_verdict in BLOCKING_VERDICTS
+    result.ready = all(g.ok for g in gates) and not result.review_blocked
 
     result.patch_path = base / "change.patch"
     result.patch_path.write_text(patch)

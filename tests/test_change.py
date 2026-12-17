@@ -179,12 +179,34 @@ def finish_review_with_error(tmp_path, monkeypatch, error, gates=None):
 
 def test_review_runtime_error_is_not_fatal(tmp_path, monkeypatch):
     result = finish_review_with_error(tmp_path, monkeypatch, RuntimeError("boom"))
-    assert result.ready
+    assert not result.ready and result.review_blocked
+    assert "The review failed" in result.report_path.read_text()
 
 
 def test_review_invalid_output_is_not_fatal(tmp_path, monkeypatch):
     result = finish_review_with_error(tmp_path, monkeypatch, ValueError("boom"))
-    assert result.ready
+    assert not result.ready
+
+
+def test_major_review_issue_blocks(tmp_path):
+    major = '{"issues": [{"severity": "major", "file": "app/main.py", "problem": "off by one"}]}'
+    builder = editing_builder({"app/main.py": "x = 2\n"})
+    result = run(tmp_path, make_repo(tmp_path), builder, llm=FakeLLM(major))
+    assert result.review_verdict == "fix" and not result.ready
+    assert "major issue" in result.report_path.read_text()
+
+
+def test_minor_review_issue_does_not_block(tmp_path):
+    minor = '{"issues": [{"severity": "minor", "file": "app/main.py", "problem": "naming"}]}'
+    builder = editing_builder({"app/main.py": "x = 2\n"})
+    result = run(tmp_path, make_repo(tmp_path), builder, llm=FakeLLM(minor))
+    assert result.review_verdict == "pass" and result.ready
+
+
+def test_no_review_requested_can_still_be_ready(tmp_path):
+    builder = editing_builder({"app/main.py": "x = 2\n"})
+    result = run(tmp_path, make_repo(tmp_path), builder)
+    assert result.review_verdict == "skipped" and result.ready
 
 
 def test_review_error_is_cut_to_300_characters(tmp_path, monkeypatch):
