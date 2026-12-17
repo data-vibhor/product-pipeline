@@ -12,17 +12,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pipeline.build import MODEL, run_opencode
+from pipeline.build import run_opencode
 
-# Nemotron 3.5 Super VL leads since 17 Dec 2026. Bake-off: 13 of 13 runs fixed on the first
-# 5 bugs before a usage limit, median 168 s. Beam-free fixed all 17, no regressions, median 102 s.
-# Nemotron 3 Ultra (MODEL) is the first fallback.
-# Groq answered a test prompt through OpenCode.
+# Order follows the bake-off (docs/evidence/bakeoff-results.md), decided 17 Dec 2026.
+# Beam: 17 of 17 fixed, no regressions, median 102 s. Nemotron 3.5 Super VL: 13 of 13 runs
+# on 5 bugs, median 168 s. Nemotron 3 Ultra is left out: tool errors on every bake-off run.
+# Muse Spark is the change reviewer (pipeline/llm.py), so it is kept out of this chain:
+# a model should not review its own work.
+# Groq answered a test prompt through OpenCode and runs on a separate allowance.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
 DEFAULT_CHAIN = [
-    "opencode/nemotron-3.5-super-vl-free",
-    MODEL,
     "opencode/beam-free",
+    "opencode/nemotron-3.5-super-vl-free",
     "groq/openai/gpt-oss-120b",
 ]
 ENV_NAME = "PIPELINE_BUILDERS"

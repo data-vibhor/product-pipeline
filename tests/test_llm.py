@@ -18,3 +18,94 @@ def test_ollama_model_from_env(monkeypatch):
 def test_ollama_default_model(monkeypatch):
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
     assert OllamaClient().model == "qwen3:8b"
+
+
+def test_opencode_client_cleans_reply_and_uses_empty_folder():
+    from pathlib import Path
+
+    from pipeline.llm import OpenCodeClient
+
+    seen = {}
+
+    def runner(model, message, cwd, timeout):
+        seen["model"], seen["message"], seen["files"] = model, message, list(Path(cwd).iterdir())
+        return 0, '\x1b[32m<think>plan</think>{"issues": []}\x1b[0m\n'
+
+    client = OpenCodeClient(model="opencode/x-free", runner=runner)
+    assert client.chat("SYSTEM", "USER") == '{"issues": []}'
+    assert seen["model"] == "opencode/x-free"
+    assert seen["message"].startswith("SYSTEM\n\nUSER")
+    assert seen["files"] == []
+
+
+def test_opencode_client_raises_on_failure():
+    import pytest
+
+    from pipeline.llm import OpenCodeClient
+
+    client = OpenCodeClient(runner=lambda m, msg, cwd, t: (1, "usage limit reached"))
+    with pytest.raises(RuntimeError, match="usage limit"):
+        client.chat("s", "u")
+
+
+class _Fake:
+    def __init__(self, model, reply=None, error=None):
+        self.model, self.reply, self.error, self.calls = model, reply, error, 0
+
+    def chat(self, system, user):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+def test_fallback_client_uses_next_when_first_fails():
+    from pipeline.llm import FallbackClient
+
+    first, second = _Fake("a", error=RuntimeError("down")), _Fake("b", reply="ok")
+    assert FallbackClient([first, second]).chat("s", "u") == "ok"
+    assert (first.calls, second.calls) == (1, 1)
+
+
+def test_fallback_client_stops_on_budget():
+    import pytest
+
+    from pipeline import usage
+    from pipeline.llm import FallbackClient
+
+    second = _Fake("b", reply="ok")
+    with pytest.raises(usage.BudgetExceeded):
+        FallbackClient([_Fake("a", error=usage.BudgetExceeded("cap")), second]).chat("s", "u")
+    assert second.calls == 0
+
+
+def test_fallback_client_reports_every_failure():
+    import pytest
+
+    from pipeline.llm import FallbackClient
+
+    with pytest.raises(RuntimeError, match="a: x.*b: y"):
+        FallbackClient([_Fake("a", error=RuntimeError("x")), _Fake("b", error=RuntimeError("y"))]).chat("s", "u")
+
+
+def test_muse_client_has_muse_first_and_groq_fallback(monkeypatch):
+    from pipeline.llm import (
+        REVIEW_MODEL,
+        FallbackClient,
+        GroqClient,
+        OpenCodeClient,
+        get_client,
+    )
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    client = get_client("muse")
+    assert isinstance(client, FallbackClient)
+    assert isinstance(client.clients[0], OpenCodeClient) and client.clients[0].model == REVIEW_MODEL
+    assert isinstance(client.clients[1], GroqClient)
+
+
+def test_review_model_is_not_a_builder():
+    from pipeline.builders import DEFAULT_CHAIN
+    from pipeline.llm import REVIEW_MODEL
+
+    assert REVIEW_MODEL not in DEFAULT_CHAIN

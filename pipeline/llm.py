@@ -1,6 +1,9 @@
 import os
 import re
+import shutil
+import subprocess  # nosec B404
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +14,10 @@ import httpx
 from pipeline import usage
 
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The change reviewer: Muse Spark through OpenCode. Free, and a different model family
+# from the builders (Beam, Nemotron), so a model never reviews its own work.
+REVIEW_MODEL = "opencode/muse-spark-1.3-contributor-free"
 
 
 def strip_thinking(text: str) -> str:
@@ -123,10 +130,81 @@ class GroqClient:
         return data["choices"][0]["message"]["content"]
 
 
+OpenCodeRunner = Callable[[str, str, Path, float], tuple[int, str]]
+
+
+def run_opencode_text(model: str, message: str, cwd: Path, timeout: float) -> tuple[int, str]:
+    exe = shutil.which("opencode")
+    if exe is None:
+        raise RuntimeError("opencode was not found on PATH")
+    with usage.tracked("opencode", model) as info:
+        try:
+            proc = subprocess.run(  # nosec B603
+                [exe, "run", "--model", model, message],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            info["ok"] = False
+            return 124, f"OpenCode timed out after {timeout:.0f} seconds"
+        info["ok"] = proc.returncode == 0
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+class OpenCodeClient:
+    """A text reply from an OpenCode model, using the OpenCode login. No API key needed.
+
+    It runs in a new empty folder, so the model has no project files to read or change.
+    """
+
+    def __init__(self, model: str = REVIEW_MODEL, timeout: float = 600.0, runner: OpenCodeRunner | None = None):
+        self.model, self.timeout = model, timeout
+        self.runner = runner or run_opencode_text
+
+    def chat(self, system: str, user: str) -> str:
+        message = f"{system}\n\n{user}\n\nReply with text only. Do not run tools or create files."
+        with tempfile.TemporaryDirectory(prefix="pipeline-llm-") as tmp:
+            code, out = self.runner(self.model, message, Path(tmp), self.timeout)
+        if code != 0:
+            raise RuntimeError(f"{self.model} failed with exit code {code}: {out.strip()[-300:]}")
+        return strip_thinking(ANSI_RE.sub("", out))
+
+
+class FallbackClient:
+    """Try each client in order and use the first that answers. Budget stops are never skipped."""
+
+    def __init__(self, clients: list[LLM]):
+        if not clients:
+            raise ValueError("FallbackClient needs at least one client")
+        self.clients = clients
+
+    def chat(self, system: str, user: str) -> str:
+        errors: list[str] = []
+        for client in self.clients:
+            try:
+                return client.chat(system, user)
+            except usage.BudgetExceeded:
+                raise
+            except Exception as err:  # noqa: BLE001
+                name = getattr(client, "model", type(client).__name__)
+                print(f"Reviewer {name} failed, trying the next one", file=sys.stderr, flush=True)
+                errors.append(f"{name}: {str(err)[:150]}")
+        raise RuntimeError("Every reviewer failed. " + " | ".join(errors))
+
+
 def get_client(name: str) -> LLM:
     load_env()
     if name == "ollama":
         return OllamaClient()
     if name == "groq":
         return GroqClient()
+    if name == "muse":
+        clients: list[LLM] = [OpenCodeClient()]
+        if os.environ.get("GROQ_API_KEY"):
+            clients.append(GroqClient())
+        return FallbackClient(clients)
     raise ValueError(f"Unknown llm '{name}'")

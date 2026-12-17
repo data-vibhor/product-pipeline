@@ -92,7 +92,12 @@ def main() -> None:
     ch.add_argument("repo", help="path to the app repo (never modified)")
     ch.add_argument("request", help="the change request, or a file path with --file")
     ch.add_argument("--file", action="store_true", help="read the request from the file given")
-    ch.add_argument("--llm", choices=["ollama", "groq"], default="groq")
+    ch.add_argument(
+        "--llm",
+        choices=["muse", "groq", "ollama"],
+        default="muse",
+        help="reviewer: muse (Muse Spark via OpenCode, Groq as fallback), groq or ollama",
+    )
     ch.add_argument("--rounds", type=int, default=2, help="build and fix rounds")
     ch.add_argument("--no-review", action="store_true", help="skip the model review of the diff")
     ch.add_argument("--builders", help="builder models in fallback order, comma separated")

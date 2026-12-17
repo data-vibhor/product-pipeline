@@ -24,3 +24,6 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-12-17: Keep CLAUDE.md and DECISIONS.md public and present them as how he runs a human and AI team.
 - 2026-12-17: Licence: MIT.
 - 2026-12-17: Repo tidy: RULES.md moved to docs/, step.sh removed. constraints.md stays in the root because the pipeline reads it there. tasks/ keeps its name so overnight commands still work.
+- 2026-12-17: Builder order follows the bake-off: Beam, then Nemotron 3.5 Super VL, then Groq gpt-oss-120b. Nemotron 3 Ultra dropped (tool errors on every bake-off run).
+- 2026-12-17: Muse Spark 1.3 (free on OpenCode) is the change reviewer, Groq gpt-oss-120b its fallback. Kept out of the builder chain so a model never reviews its own work. His words: "you have to fit spark muse in this setup now".
+- 2026-12-17: He asked for a second OpenCode account; not done, OpenCode's terms forbid multiple accounts to get round usage limits.
