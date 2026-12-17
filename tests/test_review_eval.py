@@ -107,3 +107,38 @@ def test_review_command_runs_with_a_fake_reviewer(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(ev, "review_diff", lambda c, r, d: [])
     assert cli.main(["review", "--llm", "groq", "--cases", "clean-docstring", "--out", str(tmp_path)]) == 0
     assert "| groq | 1 | 0% | 0% |" in capsys.readouterr().out
+
+
+def test_clean_fixes_come_with_a_test():
+    fixes = [c for c in ev.CASES if c.id.startswith("clean-fix-")]
+    assert fixes and all(c.test_code and c.test_file.startswith("tests/") for c in fixes)
+    for case in fixes:
+        diff = ev.build_diff(APP, case)
+        assert f"b/{case.test_file}" in diff and "new file mode 100644" in diff
+
+
+BENCH_PYTHON = Path.home() / "bench-venv" / "bin" / "python"
+
+
+@pytest.mark.skipif(not BENCH_PYTHON.exists(), reason="needs the bench venv (see README)")
+@pytest.mark.parametrize("case", [c for c in ev.CASES if c.test_code], ids=lambda c: c.id)
+def test_fix_test_fails_on_the_bug_and_passes_on_the_fix(case, tmp_path):
+    import os
+
+    from bakeoff.harness import COPY_IGNORE, TEST_ENV
+
+    outcomes = []
+    for buggy in (True, False):
+        work = tmp_path / ("buggy" if buggy else "fixed")
+        shutil.copytree(APP, work, ignore=COPY_IGNORE)
+        if buggy:
+            path = work / case.file
+            path.write_text(path.read_text().replace(case.old, case.new))
+        (work / case.test_file).write_text(case.test_code)
+        proc = subprocess.run(
+            [str(BENCH_PYTHON), "-m", "pytest", "-q", "-p", "no:cacheprovider", case.test_file],
+            cwd=work, env={**os.environ, **TEST_ENV}, capture_output=True, text=True, check=False,
+        )
+        outcomes.append(proc.returncode)
+    assert outcomes[0] != 0, "the test passes on the buggy app"
+    assert outcomes[1] == 0, "the test fails on the fixed app"
