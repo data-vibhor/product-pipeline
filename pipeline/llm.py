@@ -15,9 +15,9 @@ from pipeline import usage
 
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-# The change reviewer: Muse Spark through OpenCode. Free, and a different model family
+# The change reviewer: Muse Ember through OpenCode, the only Muse model on the free list. Free, and a different model family
 # from the builders (Beam, Nemotron), so a model never reviews its own work.
-REVIEW_MODEL = "opencode/muse-spark-1.3-contributor-free"
+REVIEW_MODEL = "opencode/muse-ember-1.1-free"
 
 
 def strip_thinking(text: str) -> str:

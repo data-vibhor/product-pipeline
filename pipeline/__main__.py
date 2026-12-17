@@ -96,7 +96,7 @@ def main() -> None:
         "--llm",
         choices=["muse", "groq", "ollama"],
         default="muse",
-        help="reviewer: muse (Muse Spark via OpenCode, Groq as fallback), groq or ollama",
+        help="reviewer: muse (Muse Ember via OpenCode, Groq as fallback), groq or ollama",
     )
     ch.add_argument("--rounds", type=int, default=2, help="build and fix rounds")
     ch.add_argument("--no-review", action="store_true", help="skip the model review of the diff")

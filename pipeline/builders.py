@@ -17,7 +17,7 @@ from pipeline.build import run_opencode
 # Order follows the bake-off (docs/evidence/bakeoff-results.md), decided 17 Dec 2026.
 # Beam: 17 of 17 fixed, no regressions, median 102 s. Nemotron 3.5 Super VL: 13 of 13 runs
 # on 5 bugs, median 168 s. Nemotron 3 Ultra is left out: tool errors on every bake-off run.
-# Muse Spark is the change reviewer (pipeline/llm.py), so it is kept out of this chain:
+# Muse Ember is the change reviewer (pipeline/llm.py), so it is kept out of this chain:
 # a model should not review its own work.
 # Groq answered a test prompt through OpenCode and runs on a separate allowance.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
