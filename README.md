@@ -16,13 +16,13 @@ This pipeline treats every model as untrusted and puts gates around it. A change
 
 | What | Evidence |
 |---|---|
-| Builders scored on a bug-fix benchmark, not on impressions | 24 seeded bugs in a sample app, 17 that its tests can judge. Six free models screened on 3 bugs each; the two strongest then ran the full set. Beam fixed **17 of 17 with zero regressions** (median 102 s), Nemotron 3.5 Super VL 13 of 13 completed runs (median 168 s). |
+| Builders scored on a bug-fix benchmark, not on impressions | 24 seeded bugs in a sample app, 17 that its tests can judge. Six free models screened on 3 bugs each. Beam then ran all 17 and fixed **17 of 17 with zero regressions** (median 102 s). Nemotron 3.5 Super VL fixed 13 of 13 runs on the first 5 bugs before hitting a usage limit. [Full results](docs/evidence/bakeoff-results.md) |
 | Self-checking codebase | **277 automated tests**, lint and a security scan run on every push in CI |
 | Running cost | **$0** so far: free tiers and open-weight models only. Every model call is logged, and costs are never guessed |
 | Unattended work | An overnight queue runs change requests in order, waits out usage limits and writes a report even if a run crashes |
 | Product in pilot | Tavlo, an invoice and payment-reminder app for small Indian sellers. Its bug fixes are written as change requests for the pipeline, for example [tasks/today-crash.md](tasks/today-crash.md) |
 
-A real run, warts included: the overnight queue feature was specified in [a task file](tasks/overnight-1-core.md), built by Nemotron 3.5 Super VL in about 7 minutes, and passed the environment, lockfile, install, lint and test gates after one fix round of about 4 minutes. The reviewer model passed it in 7 seconds. A human-level review afterwards still found a bug in the report output and a missing crash path. Both were fixed with tests that fail on the original version. That gap is exactly why the pipeline hands back a patch instead of merging it. Builder cost: $0.00, reviewer on Groq's free tier.
+A real run, warts included: the overnight queue feature was specified in [a task file](tasks/overnight-1-core.md), built by Nemotron 3.5 Super VL in about 7 minutes, and passed the environment, lockfile, install, lint and test gates after one fix round of about 4 minutes. The reviewer model passed it in 7 seconds. A human-level review afterwards still found a bug in the report output and a missing crash path. Both were fixed with tests that fail on the original version. [Run report and review notes](docs/evidence/overnight-queue-run.md). That gap is exactly why the pipeline hands back a patch instead of merging it. Builder cost: $0.00, reviewer on Groq's free tier.
 
 ## How a change flows
 
@@ -72,7 +72,7 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 | `bakeoff/` | The bug-fix benchmark and its sample app with seeded bugs |
 | `prompts/` | Prompts for each stage, plus the house rules every builder must follow |
 | `tasks/` | Change requests written for the pipeline |
-| `docs/` | Threat model |
+| `docs/` | Threat model, and `docs/evidence/` with real benchmark results and a real run report |
 | `tests/` | 277 tests for the pipeline itself |
 | `RULES.md`, `constraints.md` | Working rules, stage contracts and product constraints |
 

@@ -16,7 +16,7 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-10-27: Rule: Claude maintains the pipeline, the pipeline maintains the app. His words: "you maintain pipeline & pipeline maintain the app". Applies to bugs and small fixes too.
 - 2026-10-27: The Today screen crash found by the CI browser check (setting textContent of a missing element) goes to the pipeline as the first maintenance task.
 - 2026-12-17: Claude fixed the overnight queue review findings directly, on his "fix whatever you found without my intervention" (pipeline change, not app).
-- 2026-12-17: Nemotron 3.5 Super VL leads the default builder chain; Nemotron 3 Ultra is first fallback. His words: "do it". Bake-off: 13 of 13 fixed (beam-free: 17 of 17, faster). Claude first said it was untested, which was wrong.
+- 2026-12-17: Nemotron 3.5 Super VL leads the default builder chain; Nemotron 3 Ultra is first fallback. His words: "do it". Bake-off: 13 of 13 runs fixed, but only on 5 of the 17 bugs before a usage limit (beam-free: all 17 fixed, faster). Claude first said it was untested, which was wrong.
 - 2026-12-17: No second OpenCode (or any) account to get round usage limits; it breaks OpenCode's terms.
 - 2026-12-17: Pipeline left as is for now: no Gemini reviewer, no Claude Code in the pipeline, no OpenRouter or NVIDIA fallbacks yet.
 - 2026-12-17: Commit all work in progress; backup folders, bakeoff-results and queue/ are gitignored.

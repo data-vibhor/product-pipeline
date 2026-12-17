@@ -14,8 +14,8 @@ from pathlib import Path
 
 from pipeline.build import MODEL, run_opencode
 
-# Nemotron 3.5 Super VL leads since 17 Dec 2026. Bake-off: 13 of 13 fixed, no regressions,
-# median 168 s. Beam-free scored 17 of 17, no regressions, median 102 s.
+# Nemotron 3.5 Super VL leads since 17 Dec 2026. Bake-off: 13 of 13 runs fixed on the first
+# 5 bugs before a usage limit, median 168 s. Beam-free fixed all 17, no regressions, median 102 s.
 # Nemotron 3 Ultra (MODEL) is the first fallback.
 # Groq answered a test prompt through OpenCode.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
