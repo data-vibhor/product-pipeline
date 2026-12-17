@@ -31,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     fx.add_argument("--repeats", type=int, default=1)
     fx.add_argument("--max-calls", type=int, help="stop this model after N model calls")
     fx.add_argument("--out", type=Path, default=Path("bakeoff-results/fix"))
+    rv = sub.add_parser("review", help="score reviewers on planted flaws and clean diffs (red vs blue)")
+    rv.add_argument("--llm", default="muse,groq", help="comma list of reviewers: muse, groq, ollama")
+    rv.add_argument("--app", type=Path, default=Path("bakeoff/sample_app"))
+    rv.add_argument("--repeats", type=int, default=1)
+    rv.add_argument("--cases", help="comma list of case ids (default: all)")
+    rv.add_argument("--out", type=Path, default=Path("bakeoff-results/review"))
     rep = sub.add_parser("report", help="build the results tables from finished runs")
     rep.add_argument("out", type=Path, nargs="?", default=Path("bakeoff-results/fix"))
     args = parser.parse_args(argv)
@@ -49,6 +55,19 @@ def main(argv: list[str] | None = None) -> int:
         (args.out / "report.md").write_text(render_report(args.out))
         print(f"Report: {args.out / 'report.md'}")
         return 0 if results else 1
+    if args.cmd == "review":
+        from bakeoff import review_eval
+        from pipeline.llm import OpenCodeClient, get_client
+
+        # "muse" is scored on its own here, without the Groq fallback that `change` uses,
+        # so a Muse outage cannot hide behind Groq's answers.
+        clients = {n: OpenCodeClient() if n == "muse" else get_client(n) for n in args.llm.split(",")}
+        cases = args.cases.split(",") if args.cases else None
+        results = review_eval.run_eval(args.app, clients, args.repeats, cases, progress=print)
+        out = review_eval.write_results(results, args.out)
+        print(review_eval.render_report(results))
+        print(f"Report: {out / 'report.md'}")
+        return 0
     if args.cmd == "report":
         (args.out / "report.md").write_text(render_report(args.out))
         print((args.out / "report.md").read_text())

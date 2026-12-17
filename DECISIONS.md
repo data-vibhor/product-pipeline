@@ -30,3 +30,4 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-12-17: Reviewer model is Muse Ember 1.1 (opencode/muse-ember-1.1-free): his OpenCode free list has no Muse Spark.
 - 2026-12-17: Major review issues block a change, as do critical ones. A review that was asked for but failed also blocks. Only an explicit --no-review run skips the review.
 - 2026-12-17: Evals (red team vs blue team) approved. Phase 1 reviewer eval and Phase 2 red-team generator go ahead; Phase 3 (builder on poisoned repos) parked until a sealed sandbox exists. Scoring: catch rate with false alarms, a catch needs the right file and problem.
+- 2026-12-17: Phase 1 reviewer eval built by Claude (`bakeoff review`): 26 cases, pass marks 80% catch, 10% false alarms, 100% injections.
