@@ -23,3 +23,4 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-12-17: Make the repo a portfolio piece. README speaks to hiring managers for AI PM / TPM roles first.
 - 2026-12-17: Keep CLAUDE.md and DECISIONS.md public and present them as how he runs a human and AI team.
 - 2026-12-17: Licence: MIT.
+- 2026-12-17: Repo tidy: RULES.md moved to docs/, step.sh removed. constraints.md stays in the root because the pipeline reads it there. tasks/ keeps its name so overnight commands still work.
