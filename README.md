@@ -72,9 +72,10 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 | `bakeoff/` | The bug-fix benchmark and its sample app with seeded bugs |
 | `prompts/` | Prompts for each stage, plus the house rules every builder must follow |
 | `tasks/` | Change requests written for the pipeline |
-| `docs/` | Threat model, and `docs/evidence/` with real benchmark results and a real run report |
+| `docs/` | Working rules, threat model, and `docs/evidence/` with real benchmark results and a real run report |
 | `tests/` | 277 tests for the pipeline itself |
-| `RULES.md`, `constraints.md` | Working rules, stage contracts and product constraints |
+| `constraints.md` | Product constraints every build follows (the pipeline reads it from here) |
+| `docs/RULES.md` | Working rules and what each stage reads and writes |
 
 ## Known limits
 
@@ -110,7 +111,7 @@ Change an existing app: `uv run python -m pipeline change <repo-path> "<request>
     uv run bandit -q -r pipeline
     uv run pytest -q
 
-See RULES.md for the working rules and what each stage reads and writes.
+See [docs/RULES.md](docs/RULES.md) for the working rules and what each stage reads and writes.
 
 ### Usage log and cost caps
 

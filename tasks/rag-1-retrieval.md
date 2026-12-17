@@ -48,4 +48,4 @@ Tests (tests/test_rag.py)
 - Recall scorer on a tiny fixture repo with known answers, including a miss.
 - Unreachable embedder: bm25 still returns results.
 
-Also: document the rag commands in README.md in a short "Code retrieval" section, and add a line to RULES.md under the existing sections stating that the index lives outside the target repo.
+Also: document the rag commands in README.md in a short "Code retrieval" section, and add a line to docs/RULES.md under the existing sections stating that the index lives outside the target repo.
