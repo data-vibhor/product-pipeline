@@ -1,12 +1,102 @@
 # product-pipeline
 
-Idea to deployed app, driven by free and open-source LLMs. A human approves the brief and PRD; everything after is automated and gated by tests.
+**An AI software assembly line run by one product owner.** Free, open-weight models write the code. A different model reviews it. The app's own tests decide whether it ships. I make the product calls; the agents do the building.
 
-## Flow
+[![CI](https://github.com/data-vibhor/product-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/data-vibhor/product-pipeline/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+## Why it exists
+
+I am a product owner with 18 years in insurance, retirement and fintech, building my own products as a solo founder. I wanted to ship real software without a team or a budget, and without trusting AI output blindly. Free AI models are good enough to write code, but they are unreliable in three ways: they make mistakes, they hit usage limits without warning, and they say "done" when the work is not done.
+
+This pipeline treats every model as untrusted and puts gates around it. A change is marked ready only after the gates pass and a second model has reviewed it, and even then a person applies it.
+
+## Results so far
+
+| What | Evidence |
+|---|---|
+| Builders scored on a bug-fix benchmark, not on impressions | 24 seeded bugs in a sample app, 17 that its tests can judge. Six free models screened on 3 bugs each; the two strongest then ran the full set. Beam fixed **17 of 17 with zero regressions** (median 102 s), Nemotron 3.5 Super VL 13 of 13 completed runs (median 168 s). |
+| Self-checking codebase | **277 automated tests**, lint and a security scan run on every push in CI |
+| Running cost | **$0** so far: free tiers and open-weight models only. Every model call is logged, and costs are never guessed |
+| Unattended work | An overnight queue runs change requests in order, waits out usage limits and writes a report even if a run crashes |
+| Product in pilot | Tavlo, an invoice and payment-reminder app for small Indian sellers. Its bug fixes are written as change requests for the pipeline, for example [tasks/today-crash.md](tasks/today-crash.md) |
+
+A real run, warts included: the overnight queue feature was specified in [a task file](tasks/overnight-1-core.md), built by Nemotron 3.5 Super VL in about 7 minutes, and passed the environment, lockfile, install, lint and test gates after one fix round of about 4 minutes. The reviewer model passed it in 7 seconds. A human-level review afterwards still found a bug in the report output and a missing crash path. Both were fixed with tests that fail on the original version. That gap is exactly why the pipeline hands back a patch instead of merging it. Builder cost: $0.00, reviewer on Groq's free tier.
+
+## How a change flows
+
+```mermaid
+flowchart LR
+    A[Change request<br/>written by the owner] --> B[Staging copy<br/>of the repo]
+    B --> C{Builder chain}
+    C -->|limit or outage| C
+    C --> D[Gates: env, lockfile,<br/>install, lint, tests,<br/>house rules]
+    D -->|fail| E[Fix round<br/>same builder]
+    E --> D
+    D -->|pass| F[Reviewer<br/>different model family]
+    F --> G[Patch + report]
+    G --> H[Owner reviews<br/>and applies]
+```
+
+The pipeline never writes into the real repo and never pushes. It hands back a patch and a report, and the owner decides.
+
+## Design decisions
+
+These are the product calls behind the build. Each one came from a failure I saw or expected.
+
+1. **Never trust a model's own verdict.** Code is judged by the app's tests and by a second model that reviews the diff. In the benchmark, models are judged by the app's original tests, so editing tests cannot pass.
+2. **Never depend on one free model.** Builders run as a fallback chain. A model that hits a limit, goes offline or fails within seconds is skipped and reported, never retried in a loop.
+3. **Evidence over opinion.** Builders are chosen by benchmark scores: fix rate shown next to regression rate, only for runs that finished.
+4. **Costs are logged, never guessed.** Every call records stage, model, time and tokens. An unknown price shows as n/a, not an estimate.
+5. **Treat model output and repo content as untrusted input.** A written [threat model](docs/threat-model.md) covers prompt injection through repo files, the builder running commands, and supply-chain risk.
+6. **The human owns the decisions.** Specs, product choices and applying patches stay with the owner.
+
+## How I run a human and AI team
+
+This repo is built by a team of one person and several AI agents, with clear roles:
+
+- **Me (product owner):** I decide what to build and why, approve specs and apply patches.
+- **Claude (engineer):** maintains the pipeline, writes specs and reviews code.
+- **Free open-weight models (builders):** Nemotron, Beam and others, through OpenCode, build and fix.
+- **A second model (reviewer):** gpt-oss-120b on Groq checks every diff before it reaches me.
+
+The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged with its date and reason in [DECISIONS.md](DECISIONS.md). The log includes mistakes and reversals, because that is how real product work goes.
+
+## Repository map
+
+| Path | What it is |
+|---|---|
+| `pipeline/` | The pipeline: stages, `change` command, builder chain, gates, reviewer, overnight queue, usage tracking |
+| `pipeline/aidlc/` | AI-DLC (AI-driven development lifecycle) stages: inception, approvals |
+| `bakeoff/` | The bug-fix benchmark and its sample app with seeded bugs |
+| `prompts/` | Prompts for each stage, plus the house rules every builder must follow |
+| `tasks/` | Change requests written for the pipeline |
+| `docs/` | Threat model |
+| `tests/` | 277 tests for the pipeline itself |
+| `RULES.md`, `constraints.md` | Working rules, stage contracts and product constraints |
+
+## Known limits
+
+- The `change` gates have no browser check yet, so frontend changes still need a manual look.
+- OpenCode does not report token counts, so those show as n/a in usage reports.
+- The free OpenCode models appear to share one allowance, so the overnight queue waits when all of them are blocked.
+- If the reviewer call fails, a change can still be marked ready; the report then says "Review skipped". A failed review should block it.
+- The reviewer is gpt-oss-120b, which is also the last builder fallback. When that fallback builds a change, builder and reviewer are the same model.
+- The `change` gates do not run the security scan yet. CI runs it on every push.
+
+## Running it
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+    uv sync
+    make check        # lint, security scan, tests
+
+### Full idea-to-app flow
 
 brief -> PRD -> build -> review -> test -> test-fix -> deploy-kit -> push to a separate product repo -> CI -> Render.
 
-## Commands
+### Commands
 
 Run with `uv run python -m pipeline <command> <run_id>`:
 
@@ -14,7 +104,7 @@ brief, prd, revise, build, review, issues, test, test-fix, deploy-kit, fix, run-
 
 Change an existing app: `uv run python -m pipeline change <repo-path> "<request>"`. It copies the repo, lets the builder make the change, runs lint, tests and house rules in a clean env, has a second model review the diff, and writes `runs/change-*/change.patch` and `report.md`. It never touches the repo or pushes.
 
-## Checks before any commit
+### Checks before any commit
 
     uv run ruff check .
     uv run bandit -q -r pipeline
@@ -22,11 +112,11 @@ Change an existing app: `uv run python -m pipeline change <repo-path> "<request>
 
 See RULES.md for the working rules and what each stage reads and writes.
 
-## Usage log and cost caps
+### Usage log and cost caps
 
 Every Ollama, Groq and OpenCode call is written to `runs/<run_id>/usage.jsonl` with the stage, model, seconds, tokens and cost. Show it with `uv run python -m pipeline usage <run_id>`. OpenCode does not report tokens, so those show as n/a. Ollama and `-free` OpenCode models cost zero. For any other model, put its prices in `prices.json` (USD per million tokens), for example `{"groq/openai/gpt-oss-120b": {"input_per_million": 0.0, "output_per_million": 0.0}}` with the real numbers from the provider. Without an entry the cost shows n/a, never a guess. `change` accepts `--max-calls` and `--max-tokens` and stops the run when a cap is hit.
 
-## Bug-fix bake-off
+### Bug-fix bake-off
 
 `bakeoff/sample_app` is a small invoice app with 97 tests. 24 seeded bugs (`bakeoff/mutations.py`) each have a user-style bug report (`bakeoff/bugs.py`). The tests catch 17 of them, so 17 can be judged. The other 7 (M08, M14, M19, M20, M22, M23, M24) are skipped as NO ORACLE.
 
@@ -42,10 +132,18 @@ uv run python -m bakeoff report
 
 Drop `--bugs` to run all 17. `--repeats 3` repeats each bug, because models vary between runs. Results go to `bakeoff-results/fix/report.md`. A model name is any OpenCode model id.
 
-## Builder fallback
+### Builder fallback
 
 `change`, `build`, `fix`, `complete` and `autopilot` all try builder models in order and move on when one is blocked (usage limit, unavailable, not found, or an error within seconds). The default order is nemotron-3.5-super-vl-free, nemotron-3-ultra-free, beam-free, groq/openai/gpt-oss-120b. Change it with `--builders a,b,c` (on `change`) or the `PIPELINE_BUILDERS` environment variable. A blocked model stays skipped for the rest of the process. The `change` report lists which model did the work and which were skipped, and why. If all are blocked the command stops with a clear message.
 
 The OpenCode free models appear to share one allowance. Beam-free was tested in the bake-off, and Groq answered a test prompt through OpenCode. Ollama is not in the default list: OpenCode needs an Ollama provider in its config and a context of 64k or more, which is heavy on a 16 GB Mac. To try it, set up the provider and run `opencode run --model ollama/<model> "reply with the word ok"` before adding it to `PIPELINE_BUILDERS`.
 
 The bake-off stops a model as soon as it is blocked, so it does not waste calls. See how many calls were made each day with `uv run python -m pipeline usage-days`.
+
+## About
+
+Built by [Vibhor Kush](https://vibhorkush.com), product owner (A-CSPO, CSPO), 18 years across insurance, retirement services, fintech and healthcare IT.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

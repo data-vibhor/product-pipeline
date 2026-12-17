@@ -14,9 +14,9 @@ from pathlib import Path
 
 from pipeline.build import MODEL, run_opencode
 
-# Nemotron 3.5 Super VL leads since 17 Dec 2026: it shipped the overnight queue change
-# (one fix round, all gates green). It has not been through the bake-off yet.
-# Nemotron 3 Ultra (MODEL) is the first fallback. Beam-free passed the bake-off.
+# Nemotron 3.5 Super VL leads since 17 Dec 2026. Bake-off: 13 of 13 fixed, no regressions,
+# median 168 s. Beam-free scored 17 of 17, no regressions, median 102 s.
+# Nemotron 3 Ultra (MODEL) is the first fallback.
 # Groq answered a test prompt through OpenCode.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
 DEFAULT_CHAIN = [
