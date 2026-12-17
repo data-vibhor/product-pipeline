@@ -44,7 +44,7 @@ Drop `--bugs` to run all 17. `--repeats 3` repeats each bug, because models vary
 
 ## Builder fallback
 
-`change`, `build`, `fix`, `complete` and `autopilot` all try builder models in order and move on when one is blocked (usage limit, unavailable, not found, or an error within seconds). The default order is nemotron-3-ultra-free, beam-free, groq/openai/gpt-oss-120b. Change it with `--builders a,b,c` (on `change`) or the `PIPELINE_BUILDERS` environment variable. A blocked model stays skipped for the rest of the process. The `change` report lists which model did the work and which were skipped, and why. If all are blocked the command stops with a clear message.
+`change`, `build`, `fix`, `complete` and `autopilot` all try builder models in order and move on when one is blocked (usage limit, unavailable, not found, or an error within seconds). The default order is nemotron-3.5-super-vl-free, nemotron-3-ultra-free, beam-free, groq/openai/gpt-oss-120b. Change it with `--builders a,b,c` (on `change`) or the `PIPELINE_BUILDERS` environment variable. A blocked model stays skipped for the rest of the process. The `change` report lists which model did the work and which were skipped, and why. If all are blocked the command stops with a clear message.
 
 The OpenCode free models appear to share one allowance. Beam-free was tested in the bake-off, and Groq answered a test prompt through OpenCode. Ollama is not in the default list: OpenCode needs an Ollama provider in its config and a context of 64k or more, which is heavy on a 16 GB Mac. To try it, set up the provider and run `opencode run --model ollama/<model> "reply with the word ok"` before adding it to `PIPELINE_BUILDERS`.
 
