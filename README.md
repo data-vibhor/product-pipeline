@@ -142,7 +142,9 @@ The bake-off stops a model as soon as it is blocked, so it does not waste calls.
 
 ## About
 
-Built by [Vibhor Kush](https://vibhorkush.com), product owner (A-CSPO, CSPO), 18 years across insurance, retirement services, fintech and healthcare IT.
+Description: AI software assembly line: free open-weight models build, a second model reviews, tests decide. Run by one product owner.
+Website: https://vibhorkush.com
+Topics: ai-agents llm developer-tools python opencode ai-sdlc product-management
 
 ## Licence
 
