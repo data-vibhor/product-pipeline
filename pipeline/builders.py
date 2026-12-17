@@ -1,0 +1,82 @@
+"""Builder models with a fallback order.
+
+A free model can hit its allowance or go offline at any time. The chain tries the models
+in order and moves on when one is blocked. It switches only when the model never really
+started (limit, unavailable, not found, or a fast error). A model that did work and then
+failed its checks is not switched out, because the fix rounds should stay with it.
+"""
+
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pipeline.build import MODEL, run_opencode
+
+# Nemotron 3.5 Super VL leads since 17 Dec 2026: it shipped the overnight queue change
+# (one fix round, all gates green). It has not been through the bake-off yet.
+# Nemotron 3 Ultra (MODEL) is the first fallback. Beam-free passed the bake-off.
+# Groq answered a test prompt through OpenCode.
+# Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
+DEFAULT_CHAIN = [
+    "opencode/nemotron-3.5-super-vl-free",
+    MODEL,
+    "opencode/beam-free",
+    "groq/openai/gpt-oss-120b",
+]
+ENV_NAME = "PIPELINE_BUILDERS"
+FAST_ERROR_CHARS = 600
+LIMIT_RE = re.compile(r"usage limit|rate.?limit|quota|\b429\b|too many requests", re.IGNORECASE)
+UNAVAILABLE_RE = re.compile(r"unavailable|model.{0,20}not found|not configured|unauthori[sz]ed|\b401\b|\b503\b", re.IGNORECASE)
+
+Model = str
+ModelRunner = Callable[[str, str, Path], tuple[int, str]]
+
+
+class AllBuildersBlocked(RuntimeError):
+    pass
+
+
+def classify_failure(code: int, output: str) -> str | None:
+    """Why a builder call never really started, or None if it did work."""
+    if code == 0:
+        return None
+    tail = output[-3000:]
+    if LIMIT_RE.search(tail):
+        return "limit"
+    if UNAVAILABLE_RE.search(tail):
+        return "unavailable"
+    if len(output.strip()) < FAST_ERROR_CHARS and "error" in output.lower():
+        return "error"
+    return None
+
+
+def chain_from(spec: str | None = None) -> list[Model]:
+    """The builder order from a comma list, the environment, or the default."""
+    text = spec or os.environ.get(ENV_NAME, "")
+    models = [m.strip() for m in text.split(",") if m.strip()]
+    return models or list(DEFAULT_CHAIN)
+
+
+@dataclass
+class Chain:
+    models: list[Model]
+    runner: ModelRunner = run_opencode
+    dead: dict[Model, str] = field(default_factory=dict)
+    used: list[Model] = field(default_factory=list)
+
+    def __call__(self, message: str, cwd: Path) -> tuple[int, str]:
+        for model in self.models:
+            if model in self.dead:
+                continue
+            code, output = self.runner(model, message, cwd)
+            reason = classify_failure(code, output)
+            if reason is None:
+                self.used.append(model)
+                return code, output
+            self.dead[model] = reason
+        raise AllBuildersBlocked(
+            "No builder model is available: "
+            + ", ".join(f"{m} ({self.dead[m]})" for m in self.models if m in self.dead)
+        )

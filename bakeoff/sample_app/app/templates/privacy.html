@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}Privacy Notice - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="page-card">
+    <h2>Privacy Notice (v{{ version }})</h2>
+
+    <section>
+        <h3>Data We Collect</h3>
+        <ul>
+            <li><strong>Your email address</strong> – used for account login.</li>
+            <li><strong>Customer details</strong> – name, phone number (digits only, international format), invoice amount, and due date, entered by you.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3>Purpose</h3>
+        <p>We store this data solely to help you track credit invoices and generate click-to-chat WhatsApp reminder links. No automated messages are sent.</p>
+    </section>
+
+    <section>
+        <h3>Storage & Security</h3>
+        <ul>
+            <li>Data is stored in a PostgreSQL database hosted on Supabase (free tier) outside India.</li>
+            <li>The provider states data is encrypted at rest.</li>
+            <li>Passwords are bcrypt-hashed; we never store plain-text passwords.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3>Retention & Deletion</h3>
+        <ul>
+            <li>Invoices marked paid are assumed to be deleted after 12 months (not automatically enforced in MVP).</li>
+            <li>You may delete your account at any time; this removes your user record and all associated invoices.</li>
+            <li>Account deletion triggers purge of all related records within a reasonable period (assumed 30 days).</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3>Consent</h3>
+        <p><strong>Important:</strong> You must obtain explicit consent from each customer before storing their phone number. This app shows a reminder but does not enforce proof of consent.</p>
+    </section>
+
+    <section>
+        <h3>Your Rights (DPDP Act 2023)</h3>
+        <ul>
+            <li>Access: You can view all your data via the dashboard.</li>
+            <li>Deletion: Use the "Delete Account" option to remove all your data.</li>
+            <li>Grief redressal: Contact us for any concerns.</li>
+        </ul>
+    </section>
+
+    <section>
+        <h3>Cross-Border Transfer</h3>
+        <p>Data is stored outside India. By using this service, you acknowledge this transfer.</p>
+    </section>
+
+    <form method="post" action="/privacy/accept" class="form-actions">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="checkbox-label">
+            <input type="checkbox" name="accept" value="true" required>
+            <span>I have read and accept the privacy notice</span>
+        </label>
+        <button type="submit" class="btn btn-primary">Continue to Registration</button>
+    </form>
+</div>
+{% endblock %}

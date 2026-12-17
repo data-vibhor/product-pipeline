@@ -5,3 +5,8 @@ __pycache__/
 .DS_Store
 prd-feedback.txt
 last-step.log
+
+# Local leftovers and runtime files
+.backup-before-*/
+bakeoff-results/
+queue/

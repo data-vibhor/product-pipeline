@@ -109,3 +109,7 @@ def test_fix_requires_review(tmp_path):
         run_fix(
             run.run_id, "1", "", runner, runs, tmp_path / "c.md", tmp_path / "ws"
         )
+
+
+def test_fix_message_carries_the_house_rules():
+    assert "House engineering rules" in fix_message([(1, ISSUES[0])], "")

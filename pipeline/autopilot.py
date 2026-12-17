@@ -1,5 +1,6 @@
 """Run the remaining pipeline stages unattended; stop only on a failure."""
 
+import json
 import subprocess  # nosec B404
 import sys
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from typing import Protocol
 
 from pipeline import state as st
 from pipeline.fix import load_issues
+from pipeline.rulecheck import check_app
 
 # (task, file in the build folder that shows the task is already done)
 COMPLETE_ORDER = [
@@ -46,6 +48,26 @@ def notify_mac(title: str, message: str) -> None:
 def blocking_numbers(run_id: str, runs_dir: Path) -> list[int]:
     issues = load_issues(run_id, runs_dir)
     return [n for n, i in enumerate(issues, start=1) if i.get("severity") in BLOCKING]
+
+
+def merge_rule_issues(run_id: str, runs_dir: Path = Path("runs")) -> int:
+    """Add house-rule errors to review.json as major issues, so the fix loop handles them."""
+    findings = [f for f in check_app(st.run_dir(run_id, runs_dir) / "build") if f.severity == "error"]
+    if not findings:
+        return 0
+    path = st.run_dir(run_id, runs_dir) / "review.json"
+    data = json.loads(path.read_text())
+    for f in findings:
+        data["issues"].append(
+            {
+                "severity": "major",
+                "file": f.where,
+                "problem": f"House rule {f.rule}: {f.message}",
+                "fix": "Follow the house rules in this prompt and add a test for it.",
+            }
+        )
+    path.write_text(json.dumps(data, indent=2))
+    return len(findings)
 
 
 def autopilot(
@@ -122,7 +144,9 @@ class RealOps:
         from pipeline.llm import get_client
         from pipeline.review import run_review
 
-        return run_review(self.run_id, get_client("groq"))[1]
+        verdict = run_review(self.run_id, get_client("groq"))[1]
+        merge_rule_issues(self.run_id)
+        return verdict
 
     def fix(self, numbers: str) -> bool:
         from pipeline.fix import run_fix

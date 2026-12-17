@@ -80,6 +80,51 @@ CONTROLS_JS = """
 }
 """
 
+LAYOUT_JS = r"""
+() => {
+  const problems = [];
+  if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+    problems.push('the page scrolls sideways (wider than the screen)');
+  }
+  const visible = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const fixed = (e) => { for (let n = e; n && n !== document.body; n = n.parentElement) {
+    const p = getComputedStyle(n).position; if (p === 'fixed' || p === 'sticky') return true; } return false; };
+  const label = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || e.id || e.tagName).trim().slice(0, 25);
+  const els = Array.from(document.querySelectorAll('button, a[href], input, select, textarea')).filter(visible).filter((e) => !fixed(e));
+  const parse = (c) => { const m = c.match(/[\d.]+/g); return m ? m.map(Number) : [0, 0, 0, 0]; };
+  const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const backdrop = (e) => { for (let n = e; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor);
+    if (c.length < 4 || c[3] > 0.5) return c; } return [255, 255, 255, 1]; };
+  const hidden = new Set();
+  document.querySelectorAll('body *').forEach((e) => {
+    const own = Array.from(e.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim());
+    if (!own || !visible(e) || fixed(e)) return;
+    if (getComputedStyle(e).backgroundImage !== 'none') return;
+    const fg = parse(getComputedStyle(e).color), bg = backdrop(e);
+    const l1 = lum(fg), l2 = lum(bg), ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    if (ratio < 1.5 && !hidden.has(e.innerText)) { hidden.add(e.innerText);
+      problems.push('text is almost invisible: "' + (e.innerText || '').trim().slice(0, 25) + '"'); }
+  });
+  els.forEach((e) => {
+    if (e.tagName !== 'INPUT' && e.scrollWidth > e.clientWidth + 1) {
+      problems.push('text does not fit inside "' + label(e) + '"');
+    }
+  });
+  for (let i = 0; i < els.length; i++) {
+    for (let j = i + 1; j < els.length; j++) {
+      if (els[i].contains(els[j]) || els[j].contains(els[i])) continue;
+      const a = els[i].getBoundingClientRect(), b = els[j].getBoundingClientRect();
+      const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (w > 4 && h > 4) problems.push('"' + label(els[i]) + '" overlaps "' + label(els[j]) + '"');
+    }
+  }
+  return problems.slice(0, 8);
+}
+"""
+
 FORMS_JS = """
 () => {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled; };
@@ -129,7 +174,17 @@ def crawl(base_url: str, max_steps: int = MAX_STEPS) -> dict:
             if is_bug_response(r.request.method, r.status, r.url, origin)
             else None,
         )
+        page.on(
+            "response",
+            lambda r: add("page_is_raw_json", f"opening {r.url.replace(origin, '')} in a browser shows raw JSON", state["where"])
+            if r.request.resource_type == "document" and r.headers.get("content-type", "").startswith("application/json")
+            else None,
+        )
         page.on("dialog", lambda d: d.dismiss())
+
+        def check_layout() -> None:
+            for problem in page.evaluate(LAYOUT_JS):
+                add("layout", problem, state["where"])
 
         def snapshot() -> tuple:
             return (page.url, page.evaluate("document.body.innerHTML.length"), state["requests"])
@@ -167,6 +222,7 @@ def crawl(base_url: str, max_steps: int = MAX_STEPS) -> dict:
                 add("page_load_failed", "the page did not load", path)
                 continue
             page.wait_for_timeout(SETTLE_MS)
+            check_layout()
             if fill_and_submit():
                 steps += 1
                 new_path = urlparse(page.url).path
@@ -191,6 +247,7 @@ def crawl(base_url: str, max_steps: int = MAX_STEPS) -> dict:
                 if not attempt(lambda c=c: page.locator(f'[data-crawl-idx="{c["idx"]}"]').first.click(timeout=2000)):
                     continue  # covered or removed by an earlier click, not a finding
                 page.wait_for_timeout(SETTLE_MS)
+                check_layout()
                 after = snapshot()
                 if after == before and c["tag"] != "a":
                     add("dead_control", f'"{c["text"][:40] or c["id"]}" did nothing', path, fatal=False)

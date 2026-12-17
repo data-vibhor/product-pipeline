@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="dashboard">
+    <div class="dashboard-header">
+        <h2>Invoices</h2>
+        <a href="/invoices/new" class="btn btn-primary">Add Invoice</a>
+    </div>
+
+    {% if not upcoming and not upcoming_soon and not due_today and not overdue and not paid %}
+    <div class="empty-state">
+        <p>No invoices yet. <a href="/invoices/new">Add your first invoice</a>.</p>
+    </div>
+    {% endif %}
+
+    {% if overdue %}
+    <section class="invoice-section section-overdue">
+        <h3 class="section-title">Overdue ({{ overdue|length }})</h3>
+        <div class="invoice-list">
+            {% for inv in overdue %}
+            {% include "invoice_row.html" with context %}
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    {% if due_today %}
+    <section class="invoice-section section-due">
+        <h3 class="section-title">Due Today ({{ due_today|length }})</h3>
+        <div class="invoice-list">
+            {% for inv in due_today %}
+            {% include "invoice_row.html" with context %}
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    {% if upcoming_soon %}
+    <section class="invoice-section section-upcoming-soon">
+        <h3 class="section-title">Upcoming Soon ({{ upcoming_soon|length }})</h3>
+        <div class="invoice-list">
+            {% for inv in upcoming_soon %}
+            {% include "invoice_row.html" with context %}
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    {% if upcoming %}
+    <section class="invoice-section section-upcoming">
+        <h3 class="section-title">Upcoming ({{ upcoming|length }})</h3>
+        <div class="invoice-list">
+            {% for inv in upcoming %}
+            {% include "invoice_row.html" with context %}
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    {% if paid %}
+    <section class="invoice-section section-paid">
+        <h3 class="section-title">Paid ({{ paid|length }})</h3>
+        <div class="invoice-list">
+            {% for inv in paid %}
+            {% include "invoice_row.html" with context %}
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

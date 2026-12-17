@@ -1,0 +1,11 @@
+Add AI-DLC commands to the CLI. Edit pipeline/__main__.py and add tests/test_aidlc_cli.py. pipeline/aidlc/inception.py (run_inception) and pipeline/aidlc/approvals.py (approve, reject, status, NotApproved) already exist. Do not change them.
+
+New subcommands (the old "approve" and "status" commands stay unchanged):
+- plan <intent> [--file] [--llm ollama|groq, default groq]: with --file the intent is read from that file path. Calls run_inception(intent, get_client(llm)). Prints "Run <run_id>: plan written", then the paths of requirements.md, units.json and units.md in st.run_dir(run_id), then "Requirements: N, units: M, open questions: K", then the questions one per line if any, then "Review the files, then: plan-approve <run_id> requirements and plan-approve <run_id> units". On ValueError or RuntimeError print the message and exit 1.
+- plan-approve <run_id> <artifact> [--note TEXT]: calls approvals.approve(st.run_dir(run_id), artifact, note=note). Prints "Approved <artifact>". On ValueError or FileNotFoundError print the message and exit 1.
+- plan-reject <run_id> <artifact> [--note TEXT]: same with approvals.reject, prints "Rejected <artifact>".
+- plan-status <run_id>: prints one line per artifact from approvals.status(st.run_dir(run_id)), like "requirements: approved".
+
+In main(), the guard that installs a usage recorder for commands with a run_id must not run for plan-approve, plan-reject and plan-status (add them to the excluded set). The plan command has no run_id before the run exists, so it needs no change, but wrap its model calls so usage is recorded like the brief command does (follow what the brief command does).
+
+Tests: call main() with sys.argv patched through monkeypatch, monkeypatch.chdir(tmp_path), and monkeypatch pipeline.__main__.get_client to return a fake LLM that returns a valid plan JSON. Cases: plan creates the three files and prints the next-step hint; plan --file reads the file; plan-status shows pending for both; plan-approve then plan-status shows approved; editing requirements.md afterwards shows changed; plan-reject shows rejected; plan-approve with an unknown artifact exits 1 with a message; plan with an empty intent exits 1. Keep ruff clean.

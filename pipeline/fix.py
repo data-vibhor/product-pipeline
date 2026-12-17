@@ -7,6 +7,7 @@ from pipeline.build import (
     IGNORED,
     Runner,
     default_workspace_root,
+    house_rules,
     inside_git_repo,
     opencode_runner,
 )
@@ -61,6 +62,9 @@ def fix_message(chosen: list[tuple[int, dict]], note: str) -> str:
         "Record each change in CHANGES.md: issue number, what changed and "
         "which files.\n\nIssues:\n" + listed + "\n"
     )
+    rules = house_rules()
+    if rules:
+        text += "\n" + rules + "\n"
     if note.strip():
         text += "\nFounder instruction, which takes priority:\n" + note.strip() + "\n"
     return text

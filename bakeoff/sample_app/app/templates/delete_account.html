@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Delete Account - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="page-card auth-card">
+    <h2>Delete Account</h2>
+    <div class="warning-box">
+        <h3>⚠️ This action is irreversible</h3>
+        <p>Deleting your account will permanently remove:</p>
+        <ul>
+            <li>Your user account</li>
+            <li>All your invoices (paid and unpaid)</li>
+            <li>All customer data associated with your invoices</li>
+        </ul>
+        <p>This data cannot be recovered.</p>
+    </div>
+
+    <form method="post" action="/account/delete" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-group">
+            <label class="checkbox-label">
+                <input type="checkbox" name="confirm" value="true" required>
+                <span>I understand this will permanently delete my account and all data</span>
+            </label>
+        </div>
+
+        <div class="form-group">
+            <label for="password">Confirm Password <span class="required">*</span></label>
+            <input type="password" id="password" name="password" required autocomplete="current-password">
+        </div>
+
+        <div class="form-actions">
+            <a href="/dashboard" class="btn btn-secondary">Cancel</a>
+            <button type="submit" class="btn btn-danger">Delete Account</button>
+        </div>
+    </form>
+</div>
+{% endblock %}

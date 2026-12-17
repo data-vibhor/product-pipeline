@@ -26,4 +26,11 @@
 - Reviewer and test-writer should be a different model family than the builder.
 - PRD must state security and UI requirements, since tests only cover what the PRD says.
 - Bake-off harness using the 24 mutations as the answer key.
-- Change-request flow for an existing app.
+
+## Change requests on a live app
+- Claude maintains the pipeline. The pipeline makes changes to the app (bugs, small fixes, features) through `pipeline change`. Claude edits the app directly only when the owner says so.
+- `pipeline change` never writes into the repo and never pushes. It returns a patch and a report. The owner applies it.
+- The change gates mirror CI: clean venv from requirements-dev.txt, pinned ruff, pytest, house rules. Known limit: no browser crawl yet, so frontend changes need a manual check.
+- Every model call is logged to the run's usage.jsonl. Costs are never guessed: unknown cost shows n/a.
+- The bug-fix bake-off judges with the original tests, never the model's own. Report only runs that finished, and always show the regression rate next to the fix rate.
+- Never depend on one free model. A blocked model is skipped and reported, never retried in a loop.

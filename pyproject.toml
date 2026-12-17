@@ -20,5 +20,8 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 
+[tool.ruff]
+extend-exclude = ["bakeoff/sample_app"]
+
 [tool.ruff.lint]
 ignore = ["RUF059"]

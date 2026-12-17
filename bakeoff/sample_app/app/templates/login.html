@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Login - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="page-card auth-card">
+    <h2>Login</h2>
+
+    <form method="post" action="/login" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-group">
+            <label for="email">Email</label>
+            <input type="email" id="email" name="email" required autocomplete="email">
+        </div>
+
+        <div class="form-group">
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" required autocomplete="current-password">
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block">Login</button>
+    </form>
+
+    <p class="text-center mt-3">
+        Don't have an account? <a href="/privacy">Register</a>
+    </p>
+</div>
+{% endblock %}

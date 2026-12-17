@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pipeline import state as st
+from pipeline import usage
 from pipeline.constraints import CONSTRAINTS_FILE
 
 MODEL = "opencode/nemotron-3-ultra-free"
@@ -13,6 +14,12 @@ REFERENCE_FILES = {"PRD.md", "constraints.md"}
 IGNORED = shutil.ignore_patterns("__pycache__", "*.pyc", ".git")
 
 Runner = Callable[[str, Path], tuple[int, str]]
+HOUSE_RULES_FILE = Path(__file__).resolve().parent.parent / "prompts" / "house_rules.md"
+
+
+def house_rules() -> str:
+    """Engineering rules every builder and fixer must follow (prompts/house_rules.md)."""
+    return HOUSE_RULES_FILE.read_text().strip() if HOUSE_RULES_FILE.exists() else ""
 
 
 def default_workspace_root() -> Path:
@@ -29,24 +36,47 @@ def child_env(cwd: Path) -> dict[str, str]:
     return {**os.environ, "PWD": str(cwd)}
 
 
-def opencode_runner(message: str, cwd: Path) -> tuple[int, str]:
+def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
     exe = shutil.which("opencode")
     if exe is None:
         raise RuntimeError("opencode was not found on PATH")
-    try:
-        proc = subprocess.run(  # nosec B603
-            [exe, "run", "--model", MODEL, message],
-            cwd=cwd,
-            env=child_env(cwd),
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_SECONDS,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return 124, f"OpenCode timed out after {TIMEOUT_SECONDS} seconds"
+    with usage.tracked("opencode", model) as info:
+        try:
+            proc = subprocess.run(  # nosec B603
+                [exe, "run", "--model", model, message],
+                cwd=cwd,
+                env=child_env(cwd),
+                capture_output=True,
+                text=True,
+                timeout=TIMEOUT_SECONDS,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            info["ok"] = False
+            return 124, f"OpenCode timed out after {TIMEOUT_SECONDS} seconds"
+        info["ok"] = proc.returncode == 0
     return proc.returncode, proc.stdout + proc.stderr
+
+
+_chain = None
+
+
+def opencode_runner(message: str, cwd: Path) -> tuple[int, str]:
+    """Run the builder with the fallback order. Blocked models are skipped for this process."""
+    from pipeline.builders import (  # late: builders imports this module
+        AllBuildersBlocked,
+        Chain,
+        chain_from,
+    )
+
+    global _chain
+    if _chain is None:
+        _chain = Chain(chain_from())
+    try:
+        return _chain(message, cwd)
+    except AllBuildersBlocked as err:
+        return 75, str(err)
 
 
 def build_message(prd: str, constraints: str) -> str:
@@ -87,6 +117,7 @@ def build_message(prd: str, constraints: str) -> str:
         "- Where the PRD is unclear or unverified, choose the simplest option "
         "and record it in NOTES.md under 'Decisions and open questions'.\n\n"
         "PRD:\n\n" + prd + "\n\nFounder constraints:\n\n" + constraints
+        + "\n\n" + house_rules()
     )
 
 

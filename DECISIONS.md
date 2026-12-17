@@ -1,0 +1,17 @@
+# Decisions
+
+One line per decision. Newest last. "Assumed" means Claude applied a default and Vibhor did not explicitly answer.
+
+- 2026-10-27: The pipeline is tested on real work before Claude does the work. His words: "we'd experiment first ... this pipeline is having worth & it will grow along with Tavlo".
+- 2026-10-27: Claude acts as CTO: design, specs, review, hard calls. Builders are the pipeline's agents. Any agent other than Claude is local to him.
+- 2026-10-27: Focus on evals. Make decisions evidence based.
+- 2026-10-27: Target is 31 Dec: demonstrably strong, with public proof (a recognised expert status cannot be promised).
+- 2026-10-27: Tavlo becomes the seller-facing app: scan a bill, ledger dashboard, reminders. English first.
+- 2026-10-27: Keep it simple, no partial payments.
+- 2026-10-27: The AI detects GST per bill (no fixed GST field for every bill).
+- 2026-10-27: Skip the three costliest ideas (promise-to-pay link, voice entry, automatic WhatsApp sending). Assumed reading of "if we skip last 3 features".
+- 2026-10-27: Customers table, UPI pay QR, delete the original scan once the invoice is saved. Assumed: Claude applied its recommendations after "finish rest of what we discussed".
+- 2026-10-27: Seller-feature build went live-ready without the pipeline. Wrong. Next feature is built by the pipeline (his "2"). Feature not yet chosen.
+- 2026-10-27: Open-source invoice datasets will be used to extend the eval set. He will do this on 28 Oct.
+- 2026-10-27: Rule: Claude maintains the pipeline, the pipeline maintains the app. His words: "you maintain pipeline & pipeline maintain the app". Applies to bugs and small fixes too.
+- 2026-10-27: The Today screen crash found by the CI browser check (setting textContent of a missing element) goes to the pipeline as the first maintenance task.

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Credit Invoice Tracker{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <script src="/static/js/main.js" defer></script>
+    <header class="header">
+        <div class="container">
+            <h1><a href="/dashboard" class="logo">Credit Invoice Tracker</a></h1>
+            {% if user %}
+            <nav class="nav">
+                <span class="user-email">{{ user.email }}</span>
+                <a href="/invoices/new" class="btn btn-primary">Add Invoice</a>
+                <a href="/account/delete" class="btn btn-danger link-btn">Delete Account</a>
+                <form method="post" action="/logout" class="inline-form" style="display: inline;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn btn-secondary link-btn" formaction="/logout">Logout</button>
+                </form>
+            </nav>
+            {% endif %}
+        </div>
+    </header>
+
+    <main class="main container">
+        {% if error %}
+        <div class="alert alert-error">{{ error }}</div>
+        {% endif %}
+        {% if success %}
+        <div class="alert alert-success">{{ success }}</div>
+        {% endif %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+        <div class="container">
+            <p>&copy; 2024 Credit Invoice Tracker. <a href="/privacy">Privacy Notice</a></p>
+        </div>
+    </footer>
+</body>
+</html>

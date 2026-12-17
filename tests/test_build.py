@@ -120,3 +120,10 @@ def test_pycache_is_not_copied_back(tmp_path):
     run_build(run.run_id, cache_runner, runs, tmp_path / "c.md", tmp_path / "ws")
     base = st.run_dir(run.run_id, runs)
     assert not (base / "build" / "__pycache__").exists()
+
+
+def test_build_message_carries_the_house_rules():
+    from pipeline.build import build_message
+
+    text = build_message("PRD TEXT", "CONSTRAINTS TEXT")
+    assert "House engineering rules" in text and "Pin every dependency" in text

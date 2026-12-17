@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Add Invoice - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="page-card">
+    <h2>Add Credit Invoice</h2>
+    <p class="muted">Enter customer details. Phone must be digits only in international format (e.g., 919XXXXXXXXX).</p>
+
+    <form method="post" action="/invoices" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-group">
+            <label for="customer_name">Customer Name <span class="required">*</span></label>
+            <input type="text" id="customer_name" name="customer_name" required maxlength="255" autocomplete="name">
+        </div>
+
+        <div class="form-group">
+            <label for="customer_phone">Customer Phone (digits only, international format) <span class="required">*</span></label>
+            <input type="text" id="customer_phone" name="customer_phone" required pattern="[0-9]+" title="Digits only" placeholder="919XXXXXXXXX" autocomplete="tel">
+            <small class="form-hint">Example: 919876543210 (no +, no spaces, no dashes)</small>
+        </div>
+
+        <div class="form-group">
+            <label for="amount">Amount (₹) <span class="required">*</span></label>
+            <input type="number" id="amount" name="amount" required step="0.01" min="0.01" placeholder="0.00" autocomplete="off">
+        </div>
+
+        <div class="form-group">
+            <label for="due_date">Due Date <span class="required">*</span></label>
+            <input type="date" id="due_date" name="due_date" required min="{{ today }}" value="{{ today }}">
+        </div>
+
+        <div class="form-actions">
+            <a href="/dashboard" class="btn btn-secondary">Cancel</a>
+            <button type="submit" class="btn btn-primary">Save Invoice</button>
+        </div>
+    </form>
+
+    <div class="consent-reminder">
+        <strong>Reminder:</strong> Ensure you have obtained explicit consent from the customer before storing their phone number.
+    </div>
+</div>
+{% endblock %}

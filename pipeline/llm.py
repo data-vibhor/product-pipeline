@@ -8,6 +8,8 @@ from typing import Protocol
 
 import httpx
 
+from pipeline import usage
+
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
@@ -72,21 +74,25 @@ class OllamaClient:
         self.host, self.timeout, self.num_ctx = host, timeout, num_ctx
 
     def chat(self, system: str, user: str) -> str:
-        r = httpx.post(
-            f"{self.host}/api/chat",
-            json={
-                "model": self.model,
-                "stream": False,
-                "options": {"num_ctx": self.num_ctx},
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
-        return strip_thinking(r.json()["message"]["content"])
+        with usage.tracked("ollama", self.model) as info:
+            r = httpx.post(
+                f"{self.host}/api/chat",
+                json={
+                    "model": self.model,
+                    "stream": False,
+                    "options": {"num_ctx": self.num_ctx},
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+                timeout=self.timeout,
+            )
+            r.raise_for_status()
+            data = r.json()
+            info["prompt_tokens"] = data.get("prompt_eval_count")
+            info["completion_tokens"] = data.get("eval_count")
+        return strip_thinking(data["message"]["content"])
 
 
 class GroqClient:
@@ -97,19 +103,24 @@ class GroqClient:
         self.key, self.model, self.timeout = key, model, timeout
 
     def chat(self, system: str, user: str) -> str:
-        r = post_with_retry(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {self.key}"},
-            json={
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-            timeout=self.timeout,
-        )
-        return r.json()["choices"][0]["message"]["content"]
+        with usage.tracked("groq", self.model) as info:
+            r = post_with_retry(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.key}"},
+                json={
+                    "model": self.model,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+                timeout=self.timeout,
+            )
+            data = r.json()
+            used = data.get("usage") or {}
+            info["prompt_tokens"] = used.get("prompt_tokens")
+            info["completion_tokens"] = used.get("completion_tokens")
+        return data["choices"][0]["message"]["content"]
 
 
 def get_client(name: str) -> LLM:

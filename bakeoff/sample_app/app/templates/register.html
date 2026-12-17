@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+
+{% block title %}Register - Credit Invoice Tracker{% endblock %}
+
+{% block content %}
+<div class="page-card auth-card">
+    <h2>Create Account</h2>
+    <p class="muted">Password must be at least 8 characters.</p>
+
+    <form method="post" action="/register" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-group">
+            <label for="email">Email</label>
+            <input type="email" id="email" name="email" required autocomplete="email">
+        </div>
+
+        <div class="form-group">
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" required minlength="8" autocomplete="new-password">
+        </div>
+
+        <div class="form-group">
+            <label class="checkbox-label">
+                <input type="checkbox" name="privacy_accepted" value="true" required>
+                <span>I have read and accept the privacy notice</span>
+            </label>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block">Register</button>
+    </form>
+
+    <p class="text-center mt-3">
+        Already have an account? <a href="/login">Login</a>
+    </p>
+</div>
+{% endblock %}

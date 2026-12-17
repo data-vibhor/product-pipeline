@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bakeoff.mutations import MUTATIONS
+from pipeline import usage
 from pipeline.build import child_env
 
 COPY_IGNORE = shutil.ignore_patterns(
@@ -48,19 +49,22 @@ def opencode_model_runner(model: str, message: str, cwd: Path) -> tuple[int, str
     exe = shutil.which("opencode")
     if exe is None:
         raise RuntimeError("opencode was not found on PATH")
-    try:
-        proc = subprocess.run(  # nosec B603
-            [exe, "run", "--model", model, message],
-            cwd=cwd,
-            env=child_env(cwd),
-            capture_output=True,
-            text=True,
-            timeout=MODEL_TIMEOUT,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return 124, f"OpenCode timed out after {MODEL_TIMEOUT} seconds"
+    with usage.tracked("opencode", model) as info:
+        try:
+            proc = subprocess.run(  # nosec B603
+                [exe, "run", "--model", model, message],
+                cwd=cwd,
+                env=child_env(cwd),
+                capture_output=True,
+                text=True,
+                timeout=MODEL_TIMEOUT,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            info["ok"] = False
+            return 124, f"OpenCode timed out after {MODEL_TIMEOUT} seconds"
+        info["ok"] = proc.returncode == 0
     return proc.returncode, proc.stdout + proc.stderr
 
 

@@ -1,0 +1,28 @@
+"""Bug reports for the seeded bugs in mutations.py, written the way a user would report them."""
+
+SYMPTOMS = {
+    "M01": "An invoice due in exactly 8 days shows the yellow 'due soon' status. Yellow should only start when 7 days or fewer are left.",
+    "M02": "An invoice that is 3 days overdue says it is 4 days overdue. The overdue count is one too high.",
+    "M03": "An invoice due tomorrow is shown as 'due today', and an invoice that really is due today is not.",
+    "M04": "Overdue invoices have no WhatsApp reminder link. Due-today invoices get one, overdue ones do not.",
+    "M05": "A logged-in user can open another user's invoice by changing the invoice number in the address.",
+    "M06": "Clicking Mark Paid does nothing. The invoice stays unpaid.",
+    "M07": "On the dashboard, invoices with later due dates are listed before earlier ones. They should be sorted with the earliest due date first.",
+    "M08": "The API accepts customer phone numbers with fewer than 10 digits, for example 5 digits.",
+    "M09": "The new-invoice form accepts a 5-digit phone number. Phone numbers must have at least 10 digits.",
+    "M10": "Registration accepts a 3-character password. The minimum should be 8 characters.",
+    "M11": "Logging in works with the correct email and any password at all.",
+    "M12": "An invoice with an amount of 0 can be created. Amounts must be greater than zero.",
+    "M13": "After logging out, the browser still holds the session cookie.",
+    "M14": "When a user deletes their account, their invoices are not deleted.",
+    "M15": "Paid invoices no longer appear anywhere on the dashboard. They should be listed in the paid section.",
+    "M16": "A newly created invoice is immediately marked as paid.",
+    "M17": "The WhatsApp reminder links are broken: the phone number in the wa.me address has a plus sign in front of it.",
+    "M18": "The WhatsApp message for an invoice due today says 'due now' instead of 'due today'.",
+    "M19": "The Mark Paid button is missing from every invoice row.",
+    "M20": "The session cookie can be read by page scripts. It should be HttpOnly.",
+    "M21": "The registration page opens without the privacy notice having been accepted first.",
+    "M22": "Marking an invoice as paid works even when no valid CSRF token is sent.",
+    "M23": "Forms fail with a CSRF error even when the correct token is sent, while a wrong token is accepted.",
+    "M24": "A forged CSRF token with a bad signature is accepted.",
+}

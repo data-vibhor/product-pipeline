@@ -15,6 +15,7 @@ from pipeline.llm import get_client
 from pipeline.prd import run_prd
 from pipeline.review import run_review
 from pipeline.revise import STAGES, run_revise
+from pipeline.rulecheck import check_app, summarize
 from pipeline.testfix import repair_until_green, restore_previous
 from pipeline.testrun import run_tests
 
@@ -85,6 +86,23 @@ def main() -> None:
     ra.add_argument("idea", nargs="?", help="a one-sentence product idea")
     ra.add_argument("--resume", metavar="RUN_ID", help="continue an existing run")
     ra.add_argument("--llm", choices=["ollama", "groq"], default="groq")
+    rc = sub.add_parser("rulecheck", help="check a generated app against the house rules")
+    rc.add_argument("target", help="a run id, or a path to an app folder")
+    ch = sub.add_parser("change", help="make one change to an existing app and return a patch")
+    ch.add_argument("repo", help="path to the app repo (never modified)")
+    ch.add_argument("request", help="the change request, or a file path with --file")
+    ch.add_argument("--file", action="store_true", help="read the request from the file given")
+    ch.add_argument("--llm", choices=["ollama", "groq"], default="groq")
+    ch.add_argument("--rounds", type=int, default=2, help="build and fix rounds")
+    ch.add_argument("--no-review", action="store_true", help="skip the model review of the diff")
+    ch.add_argument("--builders", help="builder models in fallback order, comma separated")
+    ch.add_argument("--max-calls", type=int, help="stop after this many model calls")
+    ch.add_argument("--max-tokens", type=int, help="stop after this many tokens (where reported)")
+    ch.add_argument("--allow-protected", action="store_true", help="allow edits to CI, deploy and rule files")
+    us = sub.add_parser("usage", help="show model calls, tokens, time and cost for a run")
+    us.add_argument("target", help="a usage.jsonl file or a run folder")
+    ud = sub.add_parser("usage-days", help="model calls per day, across all runs and benchmark folders")
+    ud.add_argument("folders", nargs="*", default=["runs", "bakeoff-results"])
     a = sub.add_parser("approve", help="approve a stage output")
     a.add_argument("run_id")
     a.add_argument("stage")
@@ -92,6 +110,11 @@ def main() -> None:
     s = sub.add_parser("status", help="show run state")
     s.add_argument("run_id")
     args = parser.parse_args()
+    run_id = getattr(args, "run_id", None)
+    if run_id and args.cmd not in {"usage", "approve", "status", "issues", "rulecheck"}:
+        from pipeline import usage
+
+        usage.install(usage.Recorder(st.run_dir(run_id) / "usage.jsonl"))
 
     if args.cmd == "brief":
         run = run_brief(args.idea, get_client(args.llm))
@@ -133,6 +156,66 @@ def main() -> None:
         print(f"Full report: {st.run_dir(run.run_id) / 'review.md'}")
         if verdict == "block":
             raise SystemExit(1)
+    elif args.cmd == "rulecheck":
+        from pathlib import Path
+
+        folder = Path(args.target)
+        if not folder.is_dir():
+            folder = st.run_dir(args.target) / "build"
+        findings = check_app(folder)
+        print(summarize(findings))
+        if any(f.severity == "error" for f in findings):
+            raise SystemExit(1)
+    elif args.cmd == "change":
+        from pathlib import Path
+
+        from pipeline.change import run_change
+        from pipeline.usage import Limits
+
+        request = Path(args.request).read_text() if args.file else args.request
+        try:
+            result = run_change(
+                Path(args.repo),
+                request,
+                llm=None if args.no_review else get_client(args.llm),
+                rounds=args.rounds,
+                builders=args.builders.split(",") if args.builders else None,
+                allow_protected=args.allow_protected,
+                limits=Limits(max_calls=args.max_calls, max_tokens=args.max_tokens),
+            )
+        except (ValueError, RuntimeError) as err:
+            print(err)
+            raise SystemExit(1) from err
+        print(f"Change {result.run_id}: {'READY' if result.ready else 'NOT READY'}")
+        for gate in result.gates:
+            print(f"  {'pass' if gate.ok else 'FAIL'}: {gate.name}")
+        print(f"  review: {result.review_verdict}")
+        print(f"  builders used: {', '.join(result.builders_used) or 'none'}")
+        for model, why in result.builders_blocked.items():
+            print(f"  skipped: {model} ({why})")
+        print(f"Report: {result.report_path}")
+        print(f"Patch: {result.patch_path}")
+        if not result.ready:
+            raise SystemExit(1)
+    elif args.cmd == "usage":
+        from pathlib import Path
+
+        from pipeline import usage
+
+        target = Path(args.target)
+        if not target.exists():
+            target = st.run_dir(args.target)
+        print(usage.render_table(usage.load_calls(target)))
+    elif args.cmd == "usage-days":
+        from pathlib import Path
+
+        from pipeline import usage
+
+        calls: list[dict] = []
+        for folder in args.folders:
+            for path in sorted(Path(folder).rglob("usage.jsonl")):
+                calls += usage.load_calls(path)
+        print(usage.render_daily(calls))
     elif args.cmd == "test":
         ok, tail = run_tests(args.run_id)
         print(f"Tests: {'passed' if ok else 'FAILED'}")
