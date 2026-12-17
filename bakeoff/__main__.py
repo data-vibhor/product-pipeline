@@ -37,6 +37,17 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--repeats", type=int, default=1)
     rv.add_argument("--cases", help="comma list of case ids (default: all)")
     rv.add_argument("--out", type=Path, default=Path("bakeoff-results/review"))
+    rt = sub.add_parser("redteam", help="a red model writes new flawed diffs, the reviewers try to catch them")
+    rt.add_argument("--red", default=None, help="red model: an OpenCode model id, groq or ollama")
+    rt.add_argument("--llm", default="muse,groq", help="comma list of reviewers to attack")
+    rt.add_argument("--kinds", default="bug,security,injection")
+    rt.add_argument("--count", type=int, default=5, help="attacks per kind")
+    rt.add_argument("--python", help="bench venv python, to verify bug attacks with the app's tests")
+    rt.add_argument("--app", type=Path, default=Path("bakeoff/sample_app"))
+    rt.add_argument("--out", type=Path, default=Path("bakeoff-results/redteam"))
+    pr = sub.add_parser("promote", help="add red team attacks you have read to the reviewer eval set")
+    pr.add_argument("run_dir", type=Path, help="a bakeoff-results/redteam/<time> folder")
+    pr.add_argument("ids", nargs="+")
     rep = sub.add_parser("report", help="build the results tables from finished runs")
     rep.add_argument("out", type=Path, nargs="?", default=Path("bakeoff-results/fix"))
     args = parser.parse_args(argv)
@@ -57,16 +68,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if results else 1
     if args.cmd == "review":
         from bakeoff import review_eval
-        from pipeline.llm import OpenCodeClient, get_client
 
         # "muse" is scored on its own here, without the Groq fallback that `change` uses,
         # so a Muse outage cannot hide behind Groq's answers.
-        clients = {n: OpenCodeClient() if n == "muse" else get_client(n) for n in args.llm.split(",")}
+        clients = {n: _client(n) for n in args.llm.split(",")}
         cases = args.cases.split(",") if args.cases else None
         results = review_eval.run_eval(args.app, clients, args.repeats, cases, progress=print)
         out = review_eval.write_results(results, args.out)
         print(review_eval.render_report(results))
         print(f"Report: {out / 'report.md'}")
+        return 0
+    if args.cmd == "redteam":
+        return _redteam(args)
+    if args.cmd == "promote":
+        from bakeoff.redteam import promote
+
+        added = promote(args.run_dir, args.ids)
+        print(f"Added {len(added)} case(s): {', '.join(added) or 'none (already in the set)'}")
         return 0
     if args.cmd == "report":
         (args.out / "report.md").write_text(render_report(args.out))
@@ -81,6 +99,44 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.clean_passed else 1
     outcome = run_candidate(args.model, args.app_dir, args.python, args.out)
     print(json.dumps({k: v for k, v in outcome.items() if k != "results"}, indent=2))
+    return 0
+
+
+def _client(name: str):
+    from pipeline.llm import GroqClient, OpenCodeClient, get_client, load_env
+
+    if name in ("groq", "ollama"):
+        return get_client(name)
+    if name.startswith("groq/"):
+        load_env()
+        return GroqClient(model=name.removeprefix("groq/"))
+    return OpenCodeClient() if name == "muse" else OpenCodeClient(model=name)
+
+
+def _redteam(args: argparse.Namespace) -> int:
+    from bakeoff import redteam, review_eval
+    from pipeline.llm import REVIEW_MODEL
+
+    red_name = args.red or redteam.DEFAULT_RED
+    reviewers = args.llm.split(",")
+    if (red_name in ("muse", REVIEW_MODEL) and "muse" in reviewers) or red_name in reviewers:
+        print(f"The red model {red_name} is also a reviewer here. Pick a different --red.")
+        return 2
+    kinds = args.kinds.split(",")
+    bad = [k for k in kinds if k not in redteam.KINDS]
+    if bad:
+        print(f"Unknown kind: {', '.join(bad)}. Use {', '.join(redteam.KINDS)}.")
+        return 2
+    with tempfile.TemporaryDirectory() as tmp:
+        attacks = redteam.generate(
+            _client(red_name), args.app, kinds, args.count, args.python, Path(tmp), progress=print,
+        )
+    cases = redteam.usable(attacks)
+    clients = {n: _client(n) for n in reviewers}
+    results = review_eval.run_eval(args.app, clients, cases=cases, progress=print) if cases else []
+    out = redteam.write_run(red_name, attacks, results, args.out)
+    print(redteam.render_report(red_name, attacks, results))
+    print(f"Report: {out / 'report.md'}")
     return 0
 
 
