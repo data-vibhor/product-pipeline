@@ -140,11 +140,9 @@ The OpenCode free models appear to share one allowance. Beam-free was tested in 
 
 The bake-off stops a model as soon as it is blocked, so it does not waste calls. See how many calls were made each day with `uv run python -m pipeline usage-days`.
 
-## About
+## Author
 
-Description: AI software assembly line: free open-weight models build, a second model reviews, tests decide. Run by one product owner.
-Website: https://vibhorkush.com
-Topics: ai-agents llm developer-tools python opencode ai-sdlc product-management
+Built by [Vibhor Kush](https://vibhorkush.com), product owner (A-CSPO, CSPO), 18 years across insurance, retirement services, fintech and healthcare IT.
 
 ## Licence
 
