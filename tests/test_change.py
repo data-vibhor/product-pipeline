@@ -394,3 +394,24 @@ def test_review_gets_the_definitions_the_change_uses(tmp_path):
     assert result.ready
     assert "Definitions the changed code uses" in llm.user
     assert "def total(items: list, tax: float = 0.18) -> float:" in llm.user
+
+
+class Flaky(FakeLLM):
+    def __init__(self, answers):
+        self.answers, self.calls = list(answers), 0
+
+    def chat(self, system, user):
+        self.calls += 1
+        return self.answers.pop(0)
+
+
+def test_review_asks_again_once_after_invalid_json():
+    llm = Flaky(["not json at all", '{"issues": []}'])
+    assert change.review_diff(llm, "req", "diff --git a/x b/x\n") == []
+    assert llm.calls == 2
+    import pytest
+
+    llm = Flaky(["nope", "still nope"])
+    with pytest.raises(ValueError, match="twice"):
+        change.review_diff(llm, "req", "diff --git a/x b/x\n")
+    assert llm.calls == 2

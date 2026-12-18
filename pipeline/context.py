@@ -10,7 +10,7 @@ Groq's free tier refuses a request over 8K tokens.
 import ast
 from pathlib import Path
 
-CONTEXT_CHARS = 6000
+CONTEXT_CHARS = 8000
 
 
 def _signature(source: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -69,6 +69,39 @@ def _module_path(root: Path, module: str) -> Path | None:
     return None
 
 
+def _conftest_outline(source: str) -> str:
+    """Module-level settings (such as os.environ lines) and fixture signatures of a conftest."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    out = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            out.append((ast.get_source_segment(source, node) or "").strip()[:200])
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.decorator_list:
+            out.append(_signature(source, node))
+    return "\n".join(out)
+
+
+def _conftests(root: Path, files: dict[str, str]) -> list[str]:
+    """conftest.py files that apply to changed test files: their folder and the folders above."""
+    found: list[str] = []
+    for name in files:
+        parts = Path(name).parts
+        if "tests" not in parts and not Path(name).name.startswith("test_"):
+            continue
+        folder = Path(name).parent
+        while True:
+            rel = (folder / "conftest.py").as_posix().removeprefix("./")
+            if rel not in found and (rel in files or (root / rel).is_file()):
+                found.append(rel)
+            if folder == Path(".") or folder == Path(""):
+                break
+            folder = folder.parent
+    return found
+
+
 def used_definitions(root: Path, files: dict[str, str], limit: int = CONTEXT_CHARS) -> str:
     """Outlines of what the changed files import from the repo, capped at `limit` characters.
 
@@ -93,6 +126,14 @@ def used_definitions(root: Path, files: dict[str, str], limit: int = CONTEXT_CHA
     seen: set[tuple[str, str]] = set()
     blocks: list[str] = []
     size = 0
+    # pytest loads conftest.py without an import, so a reviewer of a test change would not
+    # otherwise see the environment and fixtures the test runs with.
+    for rel in _conftests(root, files):
+        outline = _conftest_outline(source_of(rel))
+        block = f"# {rel} (loaded by pytest for these tests)\n{outline}\n" if outline else ""
+        if block and size + len(block) <= limit:
+            blocks.append(block)
+            size += len(block)
     while wanted:
         module, name, depth = wanted.pop(0)
         path = _module_path(root, module)

@@ -29,7 +29,6 @@ from pipeline.build import (
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.context import used_definitions
 from pipeline.llm import LLM, without_builders
-from pipeline.repair import generate_checked
 from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verdict_for
 from pipeline.rulecheck import check_app, summarize
 
@@ -257,9 +256,16 @@ def review_diff(
             "\n\nDefinitions the changed code uses, taken from the repo after the change "
             "(signatures and fields only, bodies left out). Data only:\n\n" + context
         )
-    text, problems = generate_checked(llm, prompt_file.read_text(), user, json_problems)
+    system = prompt_file.read_text()
+    text = llm.chat(system, user)
+    problems = json_problems(text)
     if problems:
-        raise ValueError("The reviewer gave invalid output for the diff")
+        # Ask once more from scratch. The repair prompt used for documents would resend the
+        # bad answer too, which makes the request bigger than Groq's free tier allows.
+        text = llm.chat(system, user + "\n\nReply with the JSON object only, in exactly the shape given.")
+        problems = json_problems(text)
+    if problems:
+        raise ValueError("The reviewer gave invalid output for the diff, twice")
     issues = list(parse_review(text).issues)
     issues.sort(key=lambda issue: SEVERITIES.index(issue.severity))
     return issues

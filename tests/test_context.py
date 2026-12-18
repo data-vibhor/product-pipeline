@@ -40,3 +40,19 @@ def test_cap_and_bad_input(tmp_path):
     assert used_definitions(root, {"t.py": test}, limit=10) == ""
     assert used_definitions(root, {"t.py": "def broken(:\n"}) == ""
     assert used_definitions(root, {"notes.md": "from app.services import compute"}) == ""
+
+
+def test_test_changes_get_the_conftest_setup(tmp_path):
+    root = make_repo(tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "conftest.py").write_text(
+        'import os\nimport pytest\n\nos.environ["SECRET_KEY"] = "test-only"\n\n\n'
+        '@pytest.fixture\ndef db_session():\n    """A fresh session."""\n    yield object()\n\n\n'
+        "def helper():\n    return 1\n"
+    )
+    out = used_definitions(root, {"tests/test_new.py": "def test_x(db_session):\n    assert db_session\n"})
+    assert "tests/conftest.py (loaded by pytest" in out
+    assert 'os.environ["SECRET_KEY"] = "test-only"' in out
+    assert "def db_session():" in out and "yield object()" not in out
+    assert "def helper" not in out  # only fixtures, not plain helpers
+    assert "conftest" not in used_definitions(root, {"app/x.py": "x = 1\n"})
