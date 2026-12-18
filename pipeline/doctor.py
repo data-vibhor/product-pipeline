@@ -189,8 +189,11 @@ def _probe_shell(model: str, run: BuilderRun, tmp: Path) -> Check:
             f"shell blocked for {model}", "fail", "the builder ran a shell command: its tool limits are not enforced",
             "Do not run builds with this model until this passes. Send Claude this doctor output.",
         )
-    if classify_failure(code, out) in ("limit", "unavailable"):
-        return Check(f"shell blocked for {model}", "warn", "probe not run: model blocked or out of allowance")
+    if code != 0:
+        # A model that never started (not logged in, out of allowance) proves nothing.
+        tail = " ".join(out.split())[-120:]
+        return Check(f"shell blocked for {model}", "warn", f"probe not run: the model did not start ({tail})",
+                     "Fix the live check for this model above, then run doctor --live again.")
     return Check(f"shell blocked for {model}", "ok", "asked to run a shell command, and it did not run")
 
 

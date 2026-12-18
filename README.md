@@ -79,7 +79,7 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 
 ## Builder safety
 
-Builders work on a copy of the repo that never holds `.env` or other secret files, and they start with a minimal environment: what the CLI needs to start and find its own login, plus only the one provider key their model needs. Tools are limited by the tool, not by the prompt: OpenCode builders get a config that denies the shell, web fetch and files outside the working folder (`pipeline/opencode_builder.json`), and Claude Code, the last-resort builder, runs with `--restricted` and file tools only. `pipeline doctor --live` proves it on the machine: it asks each builder to run a shell command that writes outside its folder and fails if the file appears.
+Builders work on a copy of the repo that never holds `.env` or other secret files, and they start with a minimal environment: what the CLI needs to start and find its own login, plus only the one provider key their model needs. Tools are limited by the tool, not by the prompt: OpenCode builders run with `--standalone` (their own server, started with the stripped environment) as a builder agent whose OpenCode 2 rules deny the shell, code execution, web access, subagents, files outside the working folder and edits to OpenCode config (`pipeline/opencode_builder.json`, placed in the working folder for each run and removed after), and Claude Code, the last-resort builder, runs with `--restricted` and file tools only. `pipeline doctor --live` proves it on the machine: it asks each builder to run a shell command that writes outside its folder and fails if the file appears.
 
 ## Known limits
 

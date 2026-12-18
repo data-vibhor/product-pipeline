@@ -11,7 +11,6 @@ def test_builder_env_drops_the_owners_keys(tmp_path, monkeypatch):
     env = build.child_env(tmp_path, "opencode/nemotron-3.5-super-vl-free")
     assert "GROQ_API_KEY" not in env and "OPENAI_API_KEY" not in env and "DATABASE_URL" not in env
     assert env["HOME"] == "/Users/v" and env["PWD"] == str(tmp_path)
-    assert env["OPENCODE_CONFIG"] == str(build.OPENCODE_BUILDER_CONFIG)
 
 
 def test_groq_builder_gets_only_its_own_key(tmp_path, monkeypatch):
@@ -25,12 +24,49 @@ def test_claude_code_env_has_no_opencode_config_and_no_keys(tmp_path, monkeypatc
     monkeypatch.setenv("GROQ_API_KEY", "groq-secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "anthropic-secret")
     env = build.child_env(tmp_path, "claude-code/sonnet")
-    assert "OPENCODE_CONFIG" not in env and "GROQ_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
+    assert "GROQ_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
 
 
-def test_opencode_builder_config_denies_shell_web_and_outside_files():
-    perms = json.loads(build.OPENCODE_BUILDER_CONFIG.read_text())["permission"]
-    assert perms == {"edit": "allow", "bash": "deny", "webfetch": "deny", "external_directory": "deny"}
+def test_opencode_builder_config_is_v2_and_denies_shell_web_and_outside_files():
+    cfg = json.loads(build.OPENCODE_BUILDER_CONFIG.read_text())
+    assert "permission" not in cfg  # the V1 key, ignored by OpenCode 2
+    agent = cfg["agents"][build.OPENCODE_AGENT]["permissions"]
+    for rules in (cfg["permissions"], agent):
+        denied = {r["action"] for r in rules if r["effect"] == "deny" and r["resource"] == "*"}
+        assert {"shell", "execute", "webfetch", "websearch", "external_directory", "subagent"} <= denied
+        assert {"action": "edit", "resource": ".opencode/**", "effect": "deny"} in rules
+
+
+def test_opencode_runs_standalone_as_the_builder_agent_with_its_rules(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        seen["config"] = (tmp_path / ".opencode" / "opencode.jsonc").read_text()
+
+        class P:
+            returncode, stdout, stderr = 0, "done", ""
+        return P()
+
+    monkeypatch.setattr(build.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    build.run_opencode("opencode/nemotron-3.5-super-vl-free", "do it", tmp_path)
+    assert seen["cmd"][:6] == ["/bin/opencode", "run", "--standalone", "--agent", "pipeline-builder", "--model"]
+    assert '"shell"' in seen["config"]
+    assert not (tmp_path / ".opencode").exists()  # removed after the run
+
+
+def test_an_existing_opencode_config_is_restored(tmp_path, monkeypatch):
+    (tmp_path / ".opencode").mkdir()
+    (tmp_path / ".opencode" / "opencode.jsonc").write_text("{}")
+
+    class P:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(build.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(build.subprocess, "run", lambda cmd, **kw: P())
+    build.run_opencode("opencode/x", "m", tmp_path)
+    assert (tmp_path / ".opencode" / "opencode.jsonc").read_text() == "{}"
 
 
 def test_claude_code_runs_restricted_with_file_tools_only():

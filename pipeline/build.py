@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess  # nosec B404
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from pipeline import state as st
@@ -40,10 +41,15 @@ BUILDER_ENV_KEYS = (
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 )
 PROVIDER_KEYS = {"groq/": ("GROQ_API_KEY",)}
-# OpenCode `run` has no flag to deny tools, so the pipeline points it at a config that does:
-# no shell, no web fetch, no files outside the working folder. `pipeline doctor --live`
-# probes that the shell is really refused on this machine.
+# OpenCode `run` has no flag to deny tools. Each build runs with --standalone (its own
+# server, started with the stripped environment below, not the background service) as the
+# pipeline-builder agent, whose rules this file puts in the working folder for the run:
+# no shell or code execution, no web, no files outside the folder, no subagents, and no
+# edits to OpenCode config. OpenCode 2 format ("permissions", "shell"); the V1 format
+# ("permission", "bash") is ignored by OpenCode 2. `pipeline doctor --live` probes it.
 OPENCODE_BUILDER_CONFIG = Path(__file__).resolve().parent / "opencode_builder.json"
+OPENCODE_AGENT = "pipeline-builder"
+PROJECT_CONFIG = Path(".opencode") / "opencode.jsonc"
 CLAUDE_CODE_PREFIX = "claude-code/"
 # Claude Code (last-resort builder): --restricted removes the shell and other code-running
 # tools and keeps file tools inside the working folder; --tools lists the only tools it gets.
@@ -57,9 +63,26 @@ def child_env(cwd: Path, model: str = "") -> dict[str, str]:
         if model.startswith(prefix):
             env.update({k: os.environ[k] for k in keys if k in os.environ})
     env["PWD"] = str(cwd)
-    if not model.startswith(CLAUDE_CODE_PREFIX):
-        env["OPENCODE_CONFIG"] = str(OPENCODE_BUILDER_CONFIG)
     return env
+
+
+@contextmanager
+def builder_config(cwd: Path):
+    """Put the builder agent's rules in cwd for one run, then restore what was there."""
+    path = cwd / PROJECT_CONFIG
+    had_dir = path.parent.exists()
+    old = path.read_bytes() if path.exists() else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(OPENCODE_BUILDER_CONFIG.read_text())
+    try:
+        yield
+    finally:
+        if old is not None:
+            path.write_bytes(old)
+        else:
+            path.unlink(missing_ok=True)
+            if not had_dir and not any(path.parent.iterdir()):
+                path.parent.rmdir()
 
 
 def claude_code_command(exe: str, model: str) -> list[str]:
@@ -83,8 +106,12 @@ def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
     if exe is None:
         raise RuntimeError(f"{tool} was not found on PATH")
     # Claude Code reads the message from stdin, so no variadic flag can swallow it.
-    cmd = claude_code_command(exe, model) if claude else [exe, "run", "--model", model, message]
-    with usage.tracked("claude-code" if claude else "opencode", model) as info:
+    if claude:
+        cmd = claude_code_command(exe, model)
+    else:
+        cmd = [exe, "run", "--standalone", "--agent", OPENCODE_AGENT, "--model", model, message]
+    with usage.tracked("claude-code" if claude else "opencode", model) as info, \
+            (nullcontext() if claude else builder_config(cwd)):
         try:
             proc = subprocess.run(  # nosec B603
                 cmd,

@@ -198,3 +198,14 @@ def test_doctor_command_exit_code(monkeypatch, capsys):
 def test_real_subprocess_runner_handles_missing_command(tmp_path):
     code, out = doctor.subprocess_runner(["definitely-not-a-command-xyz"], Path(tmp_path), 5)
     assert code == 127 and out
+
+
+def test_a_probe_that_never_started_is_not_a_pass(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    checks = by_name(doctor.run_doctor(
+        live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        builder_run=lambda model, message, cwd: (1, "Not logged in · Please run /login"),
+    ))
+    probe = checks["shell blocked for claude-code/sonnet"]
+    assert probe.status == "warn" and "did not start" in probe.detail
