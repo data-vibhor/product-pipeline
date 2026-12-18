@@ -108,6 +108,8 @@ def main() -> None:
     us.add_argument("target", help="a usage.jsonl file or a run folder")
     ud = sub.add_parser("usage-days", help="model calls per day, across all runs and benchmark folders")
     ud.add_argument("folders", nargs="*", default=["runs", "bakeoff-results"])
+    dr = sub.add_parser("doctor", help="check tools, model names, keys and the bench venv before a long run")
+    dr.add_argument("--live", action="store_true", help="also send one tiny prompt to each model")
     a = sub.add_parser("approve", help="approve a stage output")
     a.add_argument("run_id")
     a.add_argument("stage")
@@ -211,6 +213,13 @@ def main() -> None:
         if not target.exists():
             target = st.run_dir(args.target)
         print(usage.render_table(usage.load_calls(target)))
+    elif args.cmd == "doctor":
+        from pipeline.doctor import render, run_doctor
+
+        checks = run_doctor(live=args.live)
+        print(render(checks, args.live))
+        if any(c.status == "fail" for c in checks):
+            raise SystemExit(1)
     elif args.cmd == "usage-days":
         from pathlib import Path
 

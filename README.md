@@ -93,6 +93,10 @@ Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
     uv sync
     make check        # lint, security scan, tests
 
+### Before a long run
+
+`uv run python -m pipeline doctor` checks the setup in a few seconds and spends nothing: uv, git and opencode on PATH, every builder and the Muse reviewer against `opencode models` on this machine, the Groq key (never printed), Ollama, the bench venv against its requirements, and that `.env` is not tracked by git. Each problem comes with the command that fixes it. `--live` also sends one tiny prompt to each model, which uses one call of each allowance, and shows how many Groq requests are left today. It exits 1 if anything failed.
+
 ### Full idea-to-app flow
 
 brief -> PRD -> build -> review -> test -> test-fix -> deploy-kit -> push to a separate product repo -> CI -> Render.

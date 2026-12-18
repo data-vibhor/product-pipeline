@@ -18,6 +18,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # The change reviewer: Muse Ember through OpenCode, the only Muse model on the free list. Free, and a different model family
 # from the builders (Beam, Nemotron), so a model never reviews its own work.
 REVIEW_MODEL = "opencode/muse-ember-1.1-free"
+GROQ_MODEL = "openai/gpt-oss-120b"
 
 
 def strip_thinking(text: str) -> str:
@@ -120,7 +121,7 @@ class OllamaClient:
 
 
 class GroqClient:
-    def __init__(self, model: str = "openai/gpt-oss-120b", timeout: float = 120.0):
+    def __init__(self, model: str = GROQ_MODEL, timeout: float = 120.0):
         key = os.environ.get("GROQ_API_KEY")
         if not key:
             raise RuntimeError("GROQ_API_KEY is not set. Add it to .env")

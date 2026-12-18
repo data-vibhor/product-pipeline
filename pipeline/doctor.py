@@ -1,0 +1,227 @@
+"""`pipeline doctor`: check the setup before a long run, so a missing model or an empty
+allowance shows up in seconds instead of as dozens of errors halfway through.
+
+Without --live it spends nothing: it checks the tools on PATH, the model names against
+`opencode models` on this machine, the Groq key, Ollama, the bench venv and that .env is
+not tracked by git. With --live it also sends one tiny prompt to each model (one call of
+each allowance) and reports what Groq says is left for the day.
+"""
+
+import os
+import re
+import shutil
+import subprocess  # nosec B404
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+from pipeline.builders import chain_from, classify_failure
+from pipeline.llm import ANSI_RE, GROQ_MODEL, REVIEW_MODEL, load_env
+
+Runner = Callable[[list[str], Path, float], tuple[int, str]]
+Getter = Callable[..., httpx.Response]
+Poster = Callable[..., httpx.Response]
+
+PING = "Reply with exactly: ok"
+BENCH_PYTHON = Path.home() / "bench-venv" / "bin" / "python"
+BENCH_REQUIREMENTS = Path("bakeoff/sample_app/requirements-bench.txt")
+OLLAMA_URL = "http://localhost:11434/api/tags"
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+@dataclass
+class Check:
+    name: str
+    status: str  # ok, warn or fail
+    detail: str
+    fix: str = ""
+
+
+def subprocess_runner(cmd: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(  # nosec B603
+            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            stdin=subprocess.DEVNULL, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout:.0f}s"
+    except OSError as err:
+        return 127, str(err)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def _tool(name: str, why: str, fix: str) -> Check:
+    path = shutil.which(name)
+    return Check(name, "ok", path) if path else Check(name, "fail", f"not on PATH ({why})", fix)
+
+
+def _opencode_models(runner: Runner, tmp: Path) -> tuple[Check, set[str]]:
+    code, out = runner(["opencode", "models"], tmp, 60)
+    if code != 0:
+        return Check("opencode models", "fail", out.strip()[-200:] or f"exit {code}", "Run `opencode models` yourself to see why."), set()
+    models = {line.strip() for line in ANSI_RE.sub("", out).splitlines() if "/" in line and " " not in line.strip()}
+    return Check("opencode models", "ok", f"{len(models)} models listed"), models
+
+
+def _model_checks(builders: list[str], listed: set[str]) -> list[Check]:
+    checks = []
+    found = [m for m in builders if m in listed]
+    for m in builders:
+        if m in listed:
+            checks.append(Check(f"builder {m}", "ok", "listed by opencode"))
+        else:
+            status = "fail" if not found else "warn"
+            checks.append(Check(
+                f"builder {m}", status, "not in `opencode models`, it will be skipped",
+                "Check the name against `opencode models`, or drop it from PIPELINE_BUILDERS.",
+            ))
+    if REVIEW_MODEL in listed:
+        checks.append(Check(f"reviewer fallback {REVIEW_MODEL}", "ok", "listed by opencode"))
+    else:
+        checks.append(Check(
+            f"reviewer fallback {REVIEW_MODEL}", "warn", "not in `opencode models`",
+            "Without it there is no reviewer when Groq fails. Check `opencode models | grep -i muse`.",
+        ))
+    return checks
+
+
+def _groq_key(env: dict) -> Check:
+    if env.get("GROQ_API_KEY"):
+        return Check("Groq key", "ok", "GROQ_API_KEY is set (value not shown)")
+    return Check(
+        "Groq key", "warn", "GROQ_API_KEY is not set: reviews fall back to Muse on the OpenCode allowance",
+        "Add GROQ_API_KEY to .env yourself. Never paste it in chat.",
+    )
+
+
+def _ollama(get: Getter) -> Check:
+    try:
+        r = get(OLLAMA_URL, timeout=3)
+        r.raise_for_status()
+        names = [m.get("name", "") for m in r.json().get("models", [])]
+        return Check("Ollama", "ok", f"{len(names)} models: {', '.join(names[:5])}")
+    except Exception as err:  # noqa: BLE001
+        return Check("Ollama", "warn", f"not reachable ({type(err).__name__}); only needed for --llm ollama", "Start it with `ollama serve`.")
+
+
+def _norm(line: str) -> str:
+    """name==version, lower case, with _ and . in the name read as -."""
+    name, _, version = line.split("#")[0].strip().partition("==")
+    return re.sub(r"[-_.]+", "-", name.split("[")[0].strip().lower()) + "==" + version.strip()
+
+
+def _bench(python: Path, requirements: Path, runner: Runner, tmp: Path) -> Check:
+    sync = f"uv pip sync --python {python} {requirements}"
+    if not python.exists():
+        return Check("bench venv", "warn", f"{python} not found; needed for bakeoff fix, oracles and redteam --python",
+                     f"uv venv {python.parent.parent} --python 3.12, then {sync}")
+    code, out = runner(["uv", "pip", "freeze", "--python", str(python)], tmp, 60)
+    if code != 0 or not requirements.exists():
+        return Check("bench venv", "warn", "could not compare it with the requirements", sync)
+    have = {_norm(line) for line in out.splitlines() if "==" in line}
+    want = {_norm(line) for line in requirements.read_text().splitlines() if "==" in line and not line.startswith("#")}
+    missing, extra = sorted(want - have), sorted(have - want)
+    if missing or extra:
+        detail = f"out of date: {len(missing)} to install or change, {len(extra)} to remove"
+        sample = (missing + extra)[:3]
+        return Check("bench venv", "warn", f"{detail} (e.g. {', '.join(sample)})", sync)
+    return Check("bench venv", "ok", f"{python}, matches {requirements.name}")
+
+
+def _env_tracked(root: Path, runner: Runner) -> Check:
+    if not (root / ".git").exists():
+        return Check(".env not in git", "ok", "not a git checkout")
+    code, _ = runner(["git", "ls-files", "--error-unmatch", ".env"], root, 30)
+    if code == 0:
+        return Check(".env not in git", "fail", ".env is tracked by git, so its keys would be pushed",
+                     "git rm --cached .env, then rotate every key in it.")
+    return Check(".env not in git", "ok", "not tracked")
+
+
+def _ping_opencode(model: str, runner: Runner, tmp: Path) -> Check:
+    code, out = runner(["opencode", "run", "--model", model, PING], tmp, 180)
+    why = classify_failure(code, out)
+    if code == 0 and "ok" in out.lower():
+        return Check(f"live {model}", "ok", "answered")
+    if why == "limit":
+        return Check(f"live {model}", "fail", "usage limit reached", "Wait for the allowance to reset, or leave it out of this run.")
+    tail = " ".join(out.split())[-160:]
+    return Check(f"live {model}", "fail", f"{why or 'error'}: {tail}" if tail else f"exit {code}")
+
+
+def _ping_groq(env: dict, post: Poster) -> Check:
+    if not env.get("GROQ_API_KEY"):
+        return Check("live Groq", "warn", "skipped, no key")
+    model = GROQ_MODEL
+    try:
+        r = post(
+            GROQ_URL, timeout=30,
+            headers={"Authorization": f"Bearer {env['GROQ_API_KEY']}"},
+            json={"model": model, "messages": [{"role": "user", "content": PING}], "max_tokens": 20},
+        )
+    except httpx.HTTPError as err:
+        return Check("live Groq", "fail", f"no answer ({type(err).__name__})")
+    left_requests = r.headers.get("x-ratelimit-remaining-requests", "?")
+    left_tokens = r.headers.get("x-ratelimit-remaining-tokens", "?")
+    if r.status_code == 200:
+        return Check("live Groq", "ok", f"answered; requests left today: {left_requests}, tokens left this minute: {left_tokens}")
+    if r.status_code == 429:
+        return Check("live Groq", "fail", "rate or daily limit reached", "Wait, or run the eval on fewer cases.")
+    if r.status_code == 401:
+        return Check("live Groq", "fail", "key refused (401)", "Make a new key in the Groq console and put it in .env yourself.")
+    return Check("live Groq", "fail", f"HTTP {r.status_code}")
+
+
+def run_doctor(
+    live: bool = False,
+    root: Path = Path("."),
+    runner: Runner = subprocess_runner,
+    get: Getter = httpx.get,
+    post: Poster = httpx.post,
+    bench_python: Path = BENCH_PYTHON,
+    bench_requirements: Path | None = None,
+    env: dict | None = None,
+) -> list[Check]:
+    if env is None:
+        load_env(root / ".env")
+        env = dict(os.environ)
+    builders = chain_from()
+    checks = [
+        _tool("uv", "runs every command", "Install uv: https://docs.astral.sh/uv/"),
+        _tool("git", "change, overnight and the bundle push", "Install git."),
+        _tool("opencode", "every builder and the Muse reviewer", "Install OpenCode: https://opencode.ai"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="pipeline-doctor-") as tmp_name:
+        tmp = Path(tmp_name)
+        if checks[-1].status == "ok":
+            listing, listed = _opencode_models(runner, tmp)
+            checks.append(listing)
+            if listed:
+                checks += _model_checks(builders, listed)
+        checks += [_groq_key(env), _ollama(get), _bench(bench_python, bench_requirements or root / BENCH_REQUIREMENTS, runner, tmp), _env_tracked(root, runner)]
+        if live:
+            opencode_ok = shutil.which("opencode") is not None
+            for model in [*builders, REVIEW_MODEL] if opencode_ok else []:
+                checks.append(_ping_opencode(model, runner, tmp))
+            checks.append(_ping_groq(env, post))
+    return checks
+
+
+MARK = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}
+
+
+def render(checks: list[Check], live: bool) -> str:
+    width = max(len(c.name) for c in checks)
+    lines = [f"{MARK[c.status]}  {c.name.ljust(width)}  {c.detail}" for c in checks]
+    fixes = [f"- {c.name}: {c.fix}" for c in checks if c.status != "ok" and c.fix]
+    if fixes:
+        lines += ["", "To fix:", *fixes]
+    fails = sum(c.status == "fail" for c in checks)
+    warns = sum(c.status == "warn" for c in checks)
+    lines += ["", f"{fails} failed, {warns} warnings."]
+    if not live:
+        lines.append("Add --live to send one tiny prompt to each model (uses one call of each allowance).")
+    return "\n".join(lines)

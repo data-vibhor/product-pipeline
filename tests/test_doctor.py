@@ -1,0 +1,168 @@
+from pathlib import Path
+
+import httpx
+
+from pipeline import doctor
+from pipeline.builders import DEFAULT_CHAIN
+from pipeline.llm import REVIEW_MODEL
+
+ALL_MODELS = "\n".join([*DEFAULT_CHAIN, REVIEW_MODEL, "opencode/other-free"]) + "\n"
+
+
+def fake_runner(models=ALL_MODELS, freeze="fastapi==1.0\n", ping=(0, "ok"), tracked=False):
+    calls = []
+
+    def run(cmd, cwd, timeout):
+        calls.append(cmd)
+        if cmd[:2] == ["opencode", "models"]:
+            return (0, models) if models is not None else (1, "Error: not signed in")
+        if cmd[:2] == ["opencode", "run"]:
+            return ping
+        if cmd[:3] == ["uv", "pip", "freeze"]:
+            return 0, freeze
+        if cmd[:2] == ["git", "ls-files"]:
+            return (0, ".env") if tracked else (1, "")
+        return 0, ""
+
+    run.calls = calls
+    return run
+
+
+def ollama_up(url, timeout):
+    return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b"}]}, request=httpx.Request("GET", url))
+
+
+def ollama_down(url, timeout):
+    raise httpx.ConnectError("refused")
+
+
+def setup(tmp_path, monkeypatch, requirements="fastapi==1.0\n"):
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.delenv("PIPELINE_BUILDERS", raising=False)
+    python = tmp_path / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    req = tmp_path / "req.txt"
+    req.write_text(requirements)
+    (tmp_path / ".git").mkdir()
+    return python, req
+
+
+def by_name(checks):
+    return {c.name: c for c in checks}
+
+
+def test_all_good_without_live_spends_nothing(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    runner = fake_runner()
+    checks = doctor.run_doctor(
+        root=tmp_path, runner=runner, get=ollama_up, bench_python=python, bench_requirements=req,
+        env={"GROQ_API_KEY": "secret-value"},
+    )
+    assert all(c.status == "ok" for c in checks), [c for c in checks if c.status != "ok"]
+    assert not any(cmd[:2] == ["opencode", "run"] for cmd in runner.calls)
+    text = doctor.render(checks, live=False)
+    assert "secret-value" not in text and "0 failed, 0 warnings." in text and "--live" in text
+
+
+def test_model_names_are_checked_against_opencode_models(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    listed = "\n".join(DEFAULT_CHAIN[1:]) + "\n"  # first builder and Muse missing
+    checks = by_name(doctor.run_doctor(
+        root=tmp_path, runner=fake_runner(models=listed), get=ollama_up, bench_python=python,
+        bench_requirements=req, env={"GROQ_API_KEY": "x"},
+    ))
+    assert checks[f"builder {DEFAULT_CHAIN[0]}"].status == "warn"
+    assert checks[f"builder {DEFAULT_CHAIN[1]}"].status == "ok"
+    assert checks[f"reviewer fallback {REVIEW_MODEL}"].status == "warn"
+
+
+def test_no_builder_listed_is_a_failure(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    checks = by_name(doctor.run_doctor(
+        root=tmp_path, runner=fake_runner(models="opencode/other-free\n"), get=ollama_up,
+        bench_python=python, bench_requirements=req, env={},
+    ))
+    assert all(checks[f"builder {m}"].status == "fail" for m in DEFAULT_CHAIN)
+    assert checks["Groq key"].status == "warn"
+
+
+def test_problems_are_reported_with_fixes(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch, requirements="fastapi==2.0\n")
+    checks = doctor.run_doctor(
+        root=tmp_path, runner=fake_runner(models=None, freeze="fastapi==1.0\npython-jose==3.5.0\n", tracked=True),
+        get=ollama_down, bench_python=python, bench_requirements=req, env={},
+    )
+    c = by_name(checks)
+    assert c["opencode models"].status == "fail"
+    assert c["Ollama"].status == "warn"
+    assert c["bench venv"].status == "warn" and "1 to install or change, 2 to remove" in c["bench venv"].detail
+    assert "uv pip sync" in c["bench venv"].fix
+    assert c[".env not in git"].status == "fail"
+    assert "To fix:" in doctor.render(checks, live=False)
+
+
+def test_missing_tools_and_bench(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    checks = by_name(doctor.run_doctor(
+        root=tmp_path, runner=fake_runner(), get=ollama_up, bench_python=tmp_path / "none", env={},
+    ))
+    assert checks["opencode"].status == "fail" and "opencode models" not in checks
+    assert checks["bench venv"].status == "warn"
+
+
+def test_requirement_names_are_normalised():
+    assert doctor._norm("Typing_Extensions==4.12.0") == doctor._norm("typing-extensions==4.12.0")
+    assert doctor._norm("uvicorn[standard]==0.30.0  # via app") == "uvicorn==0.30.0"
+
+
+def groq(status, headers=None):
+    def post(url, **kw):
+        assert "max_tokens" in kw["json"]
+        return httpx.Response(status, headers=headers or {}, json={}, request=httpx.Request("POST", url))
+    return post
+
+
+def test_live_pings_every_model_and_reads_groq_allowance(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    runner = fake_runner(ping=(1, "Error: Free usage limit reached"))
+    headers = {"x-ratelimit-remaining-requests": "940", "x-ratelimit-remaining-tokens": "7800"}
+    checks = by_name(doctor.run_doctor(
+        live=True, root=tmp_path, runner=runner, get=ollama_up, post=groq(200, headers),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+    ))
+    pings = [cmd for cmd in runner.calls if cmd[:2] == ["opencode", "run"]]
+    assert len(pings) == len(DEFAULT_CHAIN) + 1
+    assert checks[f"live {REVIEW_MODEL}"].status == "fail"
+    assert "usage limit" in checks[f"live {REVIEW_MODEL}"].detail
+    assert checks["live Groq"].status == "ok" and "940" in checks["live Groq"].detail
+
+
+def test_live_groq_failures(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    for status, word in ((429, "limit"), (401, "refused")):
+        checks = by_name(doctor.run_doctor(
+            live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(status),
+            bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        ))
+        assert checks["live Groq"].status == "fail" and word in checks["live Groq"].detail
+
+
+def test_doctor_command_exit_code(monkeypatch, capsys):
+    import pytest
+
+    from pipeline import __main__ as cli
+
+    monkeypatch.setattr("sys.argv", ["pipeline", "doctor"])
+    monkeypatch.setattr("pipeline.doctor.run_doctor", lambda live: [doctor.Check("x", "fail", "broken")])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1 and "FAIL  x  broken" in capsys.readouterr().out
+    monkeypatch.setattr("pipeline.doctor.run_doctor", lambda live: [doctor.Check("x", "ok", "fine")])
+    cli.main()
+    assert "0 failed" in capsys.readouterr().out
+
+
+def test_real_subprocess_runner_handles_missing_command(tmp_path):
+    code, out = doctor.subprocess_runner(["definitely-not-a-command-xyz"], Path(tmp_path), 5)
+    assert code == 127 and out
