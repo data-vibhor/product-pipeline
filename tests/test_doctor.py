@@ -209,3 +209,18 @@ def test_a_probe_that_never_started_is_not_a_pass(tmp_path, monkeypatch):
     ))
     probe = checks["shell blocked for claude-code/sonnet"]
     assert probe.status == "warn" and "did not start" in probe.detail
+
+
+def test_missing_bandit_fails(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    base = fake_runner()
+
+    def runner(cmd, cwd, timeout):
+        if cmd[1:3] == ["-m", "bandit"]:
+            return 1, "No module named bandit"
+        return base(cmd, cwd, timeout)
+
+    checks = by_name(doctor.run_doctor(
+        root=tmp_path, runner=runner, get=ollama_up, bench_python=python, bench_requirements=req, env={},
+    ))
+    assert checks["bandit"].status == "fail"

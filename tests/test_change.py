@@ -445,3 +445,12 @@ def test_builder_is_told_to_keep_notes_in_its_own_file():
     message = change.change_message("x", "")
     assert "Write your notes only in " + change.NOTES_FILE in message
     assert "edit only that one pin line" in message
+
+
+def test_change_that_adds_a_secret_is_not_ready(tmp_path):
+    repo = make_repo(tmp_path)
+    builder = editing_builder({"app/settings.py": 'GROQ = "gsk_' + "Ab12Cd34" * 4 + '"\n'})
+    result = run(tmp_path, repo, builder)
+    scan = next(g for g in result.gates if g.name == "security scan")
+    assert not scan.ok and "Groq key" in scan.detail and "Ab12Cd34" not in scan.detail
+    assert not result.ready

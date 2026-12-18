@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -140,6 +141,13 @@ def _bench(python: Path, requirements: Path, runner: Runner, tmp: Path) -> Check
     return Check("bench venv", "ok", f"{python}, matches {requirements.name}")
 
 
+def _bandit(runner: Runner, tmp: Path) -> Check:
+    code, out = runner([sys.executable, "-m", "bandit", "--version"], tmp, 60)
+    if code == 0:
+        return Check("bandit", "ok", out.splitlines()[0] if out else "installed")
+    return Check("bandit", "fail", "not installed: the security scan gate fails every change without it", "uv sync")
+
+
 def _env_tracked(root: Path, runner: Runner) -> Check:
     if not (root / ".git").exists():
         return Check(".env not in git", "ok", "not a git checkout")
@@ -247,7 +255,10 @@ def run_doctor(
             checks.append(listing)
             if listed:
                 checks += _model_checks(builders, listed)
-        checks += [_groq_key(env), _ollama(get), _bench(bench_python, bench_requirements or root / BENCH_REQUIREMENTS, runner, tmp), _env_tracked(root, runner)]
+        checks += [
+            _groq_key(env), _ollama(get), _bandit(runner, tmp),
+            _bench(bench_python, bench_requirements or root / BENCH_REQUIREMENTS, runner, tmp), _env_tracked(root, runner),
+        ]
         if live:
             for model in [*builders, REVIEW_MODEL]:
                 checks.append(_ping_builder(model, builder_run, tmp))

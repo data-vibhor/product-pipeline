@@ -32,6 +32,7 @@ from pipeline.llm import LLM, without_builders
 from pipeline.locks import regenerate
 from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verdict_for
 from pipeline.rulecheck import check_app, summarize
+from pipeline.secscan import scan as security_scan
 
 SKIP_NAMES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "runs", "bakeoff-results", ".backup-before-evals", ".backup-before-fallback"}
 _PATTERNS = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
@@ -396,6 +397,11 @@ def run_change(
                 lock_notes = locks_detail if locks_ok else ""
                 if regenerated or not locks_ok:
                     gates.insert(0, Gate("pinned files regenerated", locks_ok, "" if locks_ok else locks_detail))
+                # Security scan on what this change adds (decided 18 Dec 2026): new secrets or
+                # new medium/high bandit findings fail, so the builder gets them in a fix round.
+                now_patch, now_changed, _ = diff_trees(before, work)
+                scan_ok, scan_detail = security_scan(now_patch, before, work, now_changed, gate_runner)
+                gates.append(Gate("security scan", scan_ok, scan_detail))
                 failed = [g for g in gates if not g.ok]
                 if not failed or attempt == max(rounds, 1):
                     break

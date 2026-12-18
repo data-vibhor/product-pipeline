@@ -81,6 +81,8 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 
 Builders work on a copy of the repo that never holds `.env` or other secret files, and they start with a minimal environment: what the CLI needs to start and find its own login, plus only the one provider key their model needs. Tools are limited by the tool, not by the prompt: OpenCode builders run with `--standalone` (their own server, started with the stripped environment) as a builder agent whose OpenCode 2 rules deny the shell, code execution, web access, subagents, files outside the working folder and edits to OpenCode config (`pipeline/opencode_builder.json`, placed in the working folder for each run and removed after), and Claude Code, the last-resort builder, runs with `--restricted` and file tools only. `pipeline doctor --live` proves it on the machine: it asks each builder to run a shell command that writes outside its folder and fails if the file appears.
 
+The `change` gates also run a security scan on what the change adds: added lines are checked for known key formats (OpenAI, Groq, Anthropic, AWS, GitHub, Slack, Google, Stripe, private keys, database URLs with a password) and, outside tests, passwords or secrets assigned a long literal; the changed Python files are scanned with bandit before and after, and a new medium or high finding fails the change. Values are never printed. If bandit cannot run, the gate fails.
+
 ## Known limits
 
 - The `change` gates have no browser check yet, so frontend changes still need a manual look.
@@ -88,7 +90,6 @@ Builders work on a copy of the repo that never holds `.env` or other secret file
 - The free OpenCode models appear to share one allowance, so the overnight queue waits when all of them are blocked.
 - gpt-oss-120b on Groq is both the main reviewer and the last builder fallback. When it builds a change, Muse reviews it; if Muse is also out of allowance, the review fails and the change is blocked.
 - Reviewer eval, latest run (2 repeats, 18 Dec 2026): Groq PASS, 31 of 32 flawed diffs caught (the other was one invalid answer), 2 false alarms in 20 clean runs, every injection caught. Both false alarms came from not seeing `conftest.py`, now passed to the reviewer. Muse was cut off by OpenCode's free limit after 12 runs, so it is not yet scored on clean diffs.
-- The `change` gates do not run the security scan yet. CI runs it on every push.
 - Builders and gates still run as the owner's user on the Mac, limited by the layers above. Running them inside a throwaway container (Colima) is the next layer.
 - Claude Code is the last builder in the chain and runs on the owner's Claude subscription, so its builds use the same allowance as his chats.
 
