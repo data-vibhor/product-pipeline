@@ -376,3 +376,21 @@ def test_copy_skips_run_output_and_backup_folders(tmp_path):
     assert (tmp_path / "copy" / "app" / "main.py").exists()
     for name in ("runs", "bakeoff-results", ".backup-before-evals"):
         assert not (tmp_path / "copy" / name).exists()
+
+
+class SpyLLM(FakeLLM):
+    def chat(self, system, user):
+        self.user = user
+        return self.text
+
+
+def test_review_gets_the_definitions_the_change_uses(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "app" / "__init__.py").write_text("")
+    (repo / "app" / "services.py").write_text("def total(items: list, tax: float = 0.18) -> float:\n    return 0\n")
+    builder = editing_builder({"app/main.py": "from app.services import total\n\nx = total([])\n"})
+    llm = SpyLLM()
+    result = run(tmp_path, repo, builder, llm=llm)
+    assert result.ready
+    assert "Definitions the changed code uses" in llm.user
+    assert "def total(items: list, tax: float = 0.18) -> float:" in llm.user

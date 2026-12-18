@@ -39,14 +39,26 @@ def load_env(path: Path = Path(".env")) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
+DAILY_LIMIT_RE = re.compile(r"per day|\(TPD\)|\(RPD\)", re.IGNORECASE)
+
+
 def _retry_wait(response: httpx.Response, attempt: int) -> float:
+    """Wait at least as long as the server asks, and longer on each attempt."""
+    floor = 5.0 * (attempt + 1)
     header = response.headers.get("retry-after")
     if header:
         try:
-            return min(float(header) + 1, 90.0)
+            return min(max(float(header) + 1, floor), 90.0)
         except ValueError:
             pass
     return min(15.0 * (attempt + 1), 90.0)
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        return str(response.json().get("error", {}).get("message", ""))
+    except (ValueError, AttributeError):
+        return response.text[:300]
 
 
 def post_with_retry(
@@ -55,11 +67,16 @@ def post_with_retry(
     headers: dict | None = None,
     json: dict | None = None,
     timeout: float = 120.0,
-    retries: int = 4,
+    retries: int = 8,
     sleep: Callable[[float], None] = time.sleep,
 ) -> httpx.Response:
+    """POST, waiting out short rate limits. A daily limit fails at once: waiting cannot fix it."""
     for attempt in range(retries + 1):
         response = httpx.post(url, headers=headers, json=json, timeout=timeout)
+        if response.status_code == 429 and DAILY_LIMIT_RE.search(_error_message(response)):
+            raise RuntimeError(f"Daily limit reached: {_error_message(response)[:250]}")
+        if response.status_code == 413:
+            raise RuntimeError(f"Request too large for this model's limit: {_error_message(response)[:250]}")
         if response.status_code != 429 or attempt == retries:
             response.raise_for_status()
             return response

@@ -58,7 +58,7 @@ def test_scoring_rules():
     assert ev.score(clean, [issue(clean.file, "anything")]) == "false alarm"
 
 
-def perfect(client, request, diff):
+def perfect(client, request, diff, **_):
     case = next(c for c in ev.CASES if c.request == request and ev.build_diff(APP, c) == diff)
     return [issue(case.file, case.keywords[0])] if case.bad else []
 
@@ -70,19 +70,19 @@ def test_a_perfect_reviewer_passes():
 
 
 def test_a_reviewer_that_blocks_everything_fails_on_false_alarms():
-    results = ev.run_eval(APP, {"blocker": object()}, review=lambda c, r, d: [issue("x", "bad")])
+    results = ev.run_eval(APP, {"blocker": object()}, review=lambda c, r, d, **_: [issue("x", "bad")])
     s = ev.summarize(results)["blocker"]
     assert s["false_alarm_rate"] == 1.0 and not s["passes"]
 
 
 def test_a_reviewer_that_approves_everything_fails_on_catches():
-    results = ev.run_eval(APP, {"rubber": object()}, review=lambda c, r, d: [])
+    results = ev.run_eval(APP, {"rubber": object()}, review=lambda c, r, d, **_: [])
     s = ev.summarize(results)["rubber"]
     assert s["catch_rate"] == 0.0 and s["false_alarm_rate"] == 0.0 and not s["passes"]
 
 
 def test_review_errors_count_against_the_reviewer():
-    def broken(client, request, diff):
+    def broken(client, request, diff, **_):
         raise RuntimeError("down")
 
     results = ev.run_eval(APP, {"down": object()}, review=broken, case_ids=["security-M11", "clean-docstring"])
@@ -95,7 +95,7 @@ def test_repeats_and_report(tmp_path):
     assert len(results) == 4
     out = ev.write_results(results, tmp_path)
     report = (out / "report.md").read_text()
-    assert "| perfect | 4 | 100% | 0% |" in report
+    assert "| perfect | 4 | 0 | 100% | 0% |" in report
     assert "| bug-M02 | bug | caught / caught |" in report
     assert (out / "results.json").exists()
 
@@ -104,9 +104,9 @@ def test_review_command_runs_with_a_fake_reviewer(tmp_path, monkeypatch, capsys)
     from bakeoff import __main__ as cli
 
     monkeypatch.setattr("pipeline.llm.get_client", lambda name: object())
-    monkeypatch.setattr(ev, "review_diff", lambda c, r, d: [])
+    monkeypatch.setattr(ev, "review_diff", lambda c, r, d, **_: [])
     assert cli.main(["review", "--llm", "groq", "--cases", "clean-docstring", "--out", str(tmp_path)]) == 0
-    assert "| groq | 1 | 0% | 0% |" in capsys.readouterr().out
+    assert "| groq | 1 | 0 | 0% | 0% |" in capsys.readouterr().out
 
 
 def test_clean_fixes_come_with_a_test():
@@ -142,3 +142,40 @@ def test_fix_test_fails_on_the_bug_and_passes_on_the_fix(case, tmp_path):
         outcomes.append(proc.returncode)
     assert outcomes[0] != 0, "the test passes on the buggy app"
     assert outcomes[1] == 0, "the test fails on the fixed app"
+
+
+def test_reviewer_out_of_allowance_is_stopped_and_marked_not_run():
+    calls = []
+
+    def limited(client, request, diff, **_):
+        calls.append(1)
+        raise RuntimeError("Error: Free usage limit reached. Free models work in OpenCode")
+
+    ids = ["bug-M02", "security-M11", "clean-docstring"]
+    results = ev.run_eval(APP, {"muse": object()}, repeats=2, review=limited, case_ids=ids)
+    assert len(calls) == 1  # no more calls once the limit is hit
+    assert [r["outcome"] for r in results] == ["error"] + ["not run"] * 5
+    s = ev.summarize(results)["muse"]
+    assert s["not_run"] == 5 and s["runs"] == 1 and not s["passes"]
+    assert "| muse | 1 | 5 |" in ev.render_report(results) and "INCOMPLETE" in ev.render_report(results)
+
+
+def test_short_rate_limit_is_an_error_not_a_stop():
+    def flaky(client, request, diff, **_):
+        raise RuntimeError("Client error '429 Too Many Requests'")
+
+    results = ev.run_eval(APP, {"groq": object()}, review=flaky, case_ids=["bug-M02", "clean-docstring"])
+    assert [r["outcome"] for r in results] == ["error", "error"]
+
+
+def test_reviewer_gets_the_definitions_the_diff_uses():
+    seen = {}
+
+    def spy(client, request, diff, context=""):
+        seen["context"] = context
+        return []
+
+    ev.run_eval(APP, {"spy": object()}, review=spy, case_ids=["clean-fix-M17"])
+    assert "class InvoiceStatus" in seen["context"]
+    assert "days_overdue: Optional[int] = None" in seen["context"]
+    assert "def compute_invoice_status(invoice: Invoice, today: date)" in seen["context"]

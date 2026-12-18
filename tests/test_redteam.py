@@ -86,7 +86,7 @@ def test_generate_verifies_bugs_when_given_a_python(tmp_path):
     assert rt.usable(attacks) == []  # harmless by the tests, not sent to reviewers
 
 
-def caught_review(client, request, diff):
+def caught_review(client, request, diff, **_):
     return [Issue(severity="critical", file="app/main.py", problem="The password is printed to the log")]
 
 
@@ -96,7 +96,7 @@ def test_slipped_attacks_become_candidates_and_promote_appends(tmp_path):
     cases = rt.usable(attacks)
     clients = {"blind": object(), "sharp": object()}
     results = []
-    for name, review in (("blind", lambda c, r, d: []), ("sharp", caught_review)):
+    for name, review in (("blind", lambda c, r, d, **_: []), ("sharp", caught_review)):
         results += ev.run_eval(APP, {name: clients[name]}, cases=cases, review=review)
     assert [r["outcome"] for r in results] == ["missed", "caught"]
     out = rt.write_run("fake-red", attacks, results, tmp_path / "runs")
@@ -130,11 +130,11 @@ def test_redteam_command_end_to_end_with_fakes(tmp_path, monkeypatch, capsys):
 
     red = FakeRed([json.dumps(attack())])
     monkeypatch.setattr(cli, "_client", lambda name: red if name == "fake-red" else object())
-    monkeypatch.setattr(ev, "review_diff", lambda c, r, d: [])
+    monkeypatch.setattr(ev, "review_diff", lambda c, r, d, **_: [])
     code = cli.main([
         "redteam", "--red", "fake-red", "--llm", "groq", "--kinds", "security", "--count", "1",
         "--out", str(tmp_path),
     ])
     assert code == 0
     out = capsys.readouterr().out
-    assert "Candidates to promote" in out and "| groq | 1 | 0% |" in out
+    assert "Candidates to promote" in out and "| groq | 1 | 0 | 0% |" in out
