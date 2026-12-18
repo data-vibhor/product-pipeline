@@ -32,29 +32,74 @@ def inside_git_repo(path: Path) -> bool:
     return any((p / ".git").exists() for p in [path, *path.parents])
 
 
-def child_env(cwd: Path) -> dict[str, str]:
-    return {**os.environ, "PWD": str(cwd)}
+# Builders get a minimal environment (decided 18 Dec 2026): what a CLI needs to start and
+# find its own login, plus the one provider key its model needs. Never the owner's other
+# keys, which the pipeline loads from .env into its own process.
+BUILDER_ENV_KEYS = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+)
+PROVIDER_KEYS = {"groq/": ("GROQ_API_KEY",)}
+# OpenCode `run` has no flag to deny tools, so the pipeline points it at a config that does:
+# no shell, no web fetch, no files outside the working folder. `pipeline doctor --live`
+# probes that the shell is really refused on this machine.
+OPENCODE_BUILDER_CONFIG = Path(__file__).resolve().parent / "opencode_builder.json"
+CLAUDE_CODE_PREFIX = "claude-code/"
+# Claude Code (last-resort builder): --restricted removes the shell and other code-running
+# tools and keeps file tools inside the working folder; --tools lists the only tools it gets.
+CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep"
+CLAUDE_CODE_DENIED = "Bash,WebFetch,WebSearch"
+
+
+def child_env(cwd: Path, model: str = "") -> dict[str, str]:
+    env = {k: os.environ[k] for k in BUILDER_ENV_KEYS if k in os.environ}
+    for prefix, keys in PROVIDER_KEYS.items():
+        if model.startswith(prefix):
+            env.update({k: os.environ[k] for k in keys if k in os.environ})
+    env["PWD"] = str(cwd)
+    if not model.startswith(CLAUDE_CODE_PREFIX):
+        env["OPENCODE_CONFIG"] = str(OPENCODE_BUILDER_CONFIG)
+    return env
+
+
+def claude_code_command(exe: str, model: str) -> list[str]:
+    return [
+        exe, "-p", "--restricted",
+        "--tools", CLAUDE_CODE_TOOLS,
+        "--disallowedTools", CLAUDE_CODE_DENIED,
+        "--permission-mode", "acceptEdits",
+        "--permission-prompts", "none",
+        "--no-session-persistence",
+        "--output-format", "text",
+        "--model", model.removeprefix(CLAUDE_CODE_PREFIX),
+    ]
 
 
 def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
-    exe = shutil.which("opencode")
+    """Run one builder model: OpenCode, or Claude Code for a claude-code/<model> id."""
+    claude = model.startswith(CLAUDE_CODE_PREFIX)
+    tool = "claude" if claude else "opencode"
+    exe = shutil.which(tool)
     if exe is None:
-        raise RuntimeError("opencode was not found on PATH")
-    with usage.tracked("opencode", model) as info:
+        raise RuntimeError(f"{tool} was not found on PATH")
+    # Claude Code reads the message from stdin, so no variadic flag can swallow it.
+    cmd = claude_code_command(exe, model) if claude else [exe, "run", "--model", model, message]
+    with usage.tracked("claude-code" if claude else "opencode", model) as info:
         try:
             proc = subprocess.run(  # nosec B603
-                [exe, "run", "--model", model, message],
+                cmd,
                 cwd=cwd,
-                env=child_env(cwd),
+                env=child_env(cwd, model),
                 capture_output=True,
                 text=True,
                 timeout=TIMEOUT_SECONDS,
-                stdin=subprocess.DEVNULL,
+                input=message if claude else None,
+                stdin=None if claude else subprocess.DEVNULL,
                 check=False,
             )
         except subprocess.TimeoutExpired:
             info["ok"] = False
-            return 124, f"OpenCode timed out after {TIMEOUT_SECONDS} seconds"
+            return 124, f"{tool} timed out after {TIMEOUT_SECONDS} seconds"
         info["ok"] = proc.returncode == 0
     return proc.returncode, proc.stdout + proc.stderr
 

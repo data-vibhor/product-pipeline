@@ -26,6 +26,12 @@ IGNORE_NAMES = (
 )
 
 
+def _ignore(folder: str, names: list[str]) -> set[str]:
+    from pipeline.change import is_secret_file
+
+    return set(shutil.ignore_patterns(*IGNORE_NAMES)(folder, names)) | {n for n in names if is_secret_file(n)}
+
+
 def pending_tasks(folder: Path) -> list[Path]:
     """The .md task files directly inside folder, sorted by name.
 
@@ -134,7 +140,7 @@ def run_queue(
     else:
         staging_root = Path(staging_root)
     staging = staging_root / "repo"
-    shutil.copytree(repo, staging, ignore=shutil.ignore_patterns(*IGNORE_NAMES))
+    shutil.copytree(repo, staging, ignore=_ignore)
     deadline = now() + max_wait_seconds
     report = QueueReport(items=[], patches=[])
 

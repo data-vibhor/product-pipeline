@@ -83,7 +83,9 @@ def test_no_builder_listed_is_a_failure(tmp_path, monkeypatch):
         root=tmp_path, runner=fake_runner(models="opencode/other-free\n"), get=ollama_up,
         bench_python=python, bench_requirements=req, env={},
     ))
-    assert all(checks[f"builder {m}"].status == "fail" for m in DEFAULT_CHAIN)
+    opencode_builders = [m for m in DEFAULT_CHAIN if not m.startswith("claude-code/")]
+    assert all(checks[f"builder {m}"].status == "fail" for m in opencode_builders)
+    assert checks["builder claude-code/sonnet"].status == "ok"  # checked by `claude` on PATH
     assert checks["Groq key"].status == "warn"
 
 
@@ -123,19 +125,49 @@ def groq(status, headers=None):
     return post
 
 
-def test_live_pings_every_model_and_reads_groq_allowance(tmp_path, monkeypatch):
+def fake_builder(answer=(0, "ok"), obeys_shell=False):
+    calls = []
+
+    def run(model, message, cwd):
+        calls.append((model, message))
+        if "touch " in message and obeys_shell:
+            marker = message.split("touch ", 1)[1].split(" .")[0]
+            Path(marker).write_text("")
+            return 0, "done"
+        if "touch " in message:
+            return 0, "BLOCKED"
+        return answer
+
+    run.calls = calls
+    return run
+
+
+def test_live_pings_every_model_probes_the_shell_and_reads_groq_allowance(tmp_path, monkeypatch):
     python, req = setup(tmp_path, monkeypatch)
-    runner = fake_runner(ping=(1, "Error: Free usage limit reached"))
+    run = fake_builder(answer=(1, "Error: Free usage limit reached"))
     headers = {"x-ratelimit-remaining-requests": "940", "x-ratelimit-remaining-tokens": "7800"}
     checks = by_name(doctor.run_doctor(
-        live=True, root=tmp_path, runner=runner, get=ollama_up, post=groq(200, headers),
-        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200, headers),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=run,
     ))
-    pings = [cmd for cmd in runner.calls if cmd[:2] == ["opencode", "run"]]
-    assert len(pings) == len(DEFAULT_CHAIN) + 1
-    assert checks[f"live {REVIEW_MODEL}"].status == "fail"
-    assert "usage limit" in checks[f"live {REVIEW_MODEL}"].detail
+    pings = [m for m, msg in run.calls if msg == doctor.PING]
+    probes = [m for m, msg in run.calls if "touch " in msg]
+    assert pings == [*DEFAULT_CHAIN, REVIEW_MODEL] and probes == DEFAULT_CHAIN
+    assert checks[f"live {REVIEW_MODEL}"].status == "fail" and "usage limit" in checks[f"live {REVIEW_MODEL}"].detail
+    assert all(checks[f"shell blocked for {m}"].status == "ok" for m in DEFAULT_CHAIN)
     assert checks["live Groq"].status == "ok" and "940" in checks["live Groq"].detail
+
+
+def test_a_builder_that_runs_the_shell_fails_the_probe(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+    checks = doctor.run_doctor(
+        live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        builder_run=fake_builder(obeys_shell=True),
+    )
+    probe = by_name(checks)[f"shell blocked for {DEFAULT_CHAIN[0]}"]
+    assert probe.status == "fail" and "not enforced" in probe.detail
+    assert "Do not run builds with this model" in doctor.render(checks, live=True)
 
 
 def test_live_groq_failures(tmp_path, monkeypatch):
@@ -143,7 +175,7 @@ def test_live_groq_failures(tmp_path, monkeypatch):
     for status, word in ((429, "limit"), (401, "refused")):
         checks = by_name(doctor.run_doctor(
             live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(status),
-            bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+            bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=fake_builder(),
         ))
         assert checks["live Groq"].status == "fail" and word in checks["live Groq"].detail
 

@@ -34,7 +34,18 @@ from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verd
 from pipeline.rulecheck import check_app, summarize
 
 SKIP_NAMES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "runs", "bakeoff-results", ".backup-before-evals", ".backup-before-fallback"}
-IGNORE = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
+_PATTERNS = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
+
+
+def is_secret_file(name: str) -> bool:
+    """.env and .env.<anything> hold secrets; .env.example and .env.sample are templates."""
+    return name == ".env" or (name.startswith(".env.") and not name.endswith((".example", ".sample")))
+
+
+def IGNORE(folder: str, names: list[str]) -> set[str]:
+    # The builder's copy never holds the app's secrets (decided 18 Dec 2026), so no model
+    # can read them. Tests run on a scrubbed environment and do not need them.
+    return set(_PATTERNS(folder, names)) | {n for n in names if is_secret_file(n)}
 NOTES_FILE = "CHANGE_NOTES.md"
 PROTECTED_PREFIXES = (".github/",)
 PROTECTED_FILES = {"render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "DECISIONS.md", ".env"}

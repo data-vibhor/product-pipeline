@@ -22,9 +22,12 @@ from pipeline.build import run_opencode
 # a model should not review its own work. gpt-oss-120b is the main reviewer; when it builds,
 # pipeline/llm.py without_builders hands that review to Muse.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
+# Claude Code comes last, only when the free builders are blocked (his call, 18 Dec 2026).
+# It runs on his Claude subscription, restricted to file tools (pipeline/build.py).
 DEFAULT_CHAIN = [
     "opencode/nemotron-3.5-super-vl-free",
     "groq/openai/gpt-oss-120b",
+    "claude-code/sonnet",
 ]
 ENV_NAME = "PIPELINE_BUILDERS"
 FAST_ERROR_CHARS = 600
