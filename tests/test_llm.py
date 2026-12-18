@@ -109,3 +109,47 @@ def test_review_model_is_not_a_builder():
     from pipeline.llm import REVIEW_MODEL
 
     assert REVIEW_MODEL not in DEFAULT_CHAIN
+
+
+def test_default_reviewer_is_groq_then_muse(monkeypatch):
+    from pipeline.llm import (
+        REVIEW_MODEL,
+        FallbackClient,
+        GroqClient,
+        OpenCodeClient,
+        get_client,
+    )
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    client = get_client("groq-muse")
+    assert isinstance(client, FallbackClient)
+    assert isinstance(client.clients[0], GroqClient)
+    assert isinstance(client.clients[1], OpenCodeClient) and client.clients[1].model == REVIEW_MODEL
+
+
+def test_default_reviewer_without_groq_key_is_muse(monkeypatch):
+    from pipeline import llm
+
+    monkeypatch.setattr(llm, "load_env", lambda: None)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    client = llm.get_client("groq-muse")
+    assert [type(c) for c in client.clients] == [llm.OpenCodeClient]
+
+
+def test_reviewer_that_built_the_change_is_dropped(monkeypatch):
+    from pipeline.llm import (
+        FallbackClient,
+        GroqClient,
+        OpenCodeClient,
+        get_client,
+        without_builders,
+    )
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    client = get_client("groq-muse")
+    reviewer = without_builders(client, ["opencode/beam-free", "groq/openai/gpt-oss-120b"])
+    assert isinstance(reviewer, FallbackClient)
+    assert [type(c) for c in reviewer.clients] == [OpenCodeClient]
+    assert without_builders(client, ["opencode/beam-free"]) is client
+    solo = GroqClient()
+    assert without_builders(solo, ["groq/openai/gpt-oss-120b"]) is solo  # picked by name: kept

@@ -59,7 +59,7 @@ This repo is built by a team of one person and several AI agents, with clear rol
 - **Me (product owner):** I decide what to build and why, approve specs and apply patches.
 - **Claude (engineer):** maintains the pipeline, writes specs and reviews code.
 - **Free open-weight models (builders):** Beam, then Nemotron 3.5 Super VL, through OpenCode, build and fix. The order follows the bake-off.
-- **A different model family (reviewer):** Muse Ember 1.1 through OpenCode checks every diff before it reaches me, with gpt-oss-120b on Groq as its fallback.
+- **A different model (reviewer):** gpt-oss-120b on Groq checks every diff before it reaches me, with Muse Ember 1.1 through OpenCode as its fallback. If gpt-oss built the change, Muse reviews it, so no model reviews its own work.
 
 The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged with its date and reason in [DECISIONS.md](DECISIONS.md). The log includes mistakes and reversals, because that is how real product work goes.
 
@@ -82,8 +82,8 @@ The working agreement is in [CLAUDE.md](CLAUDE.md), and every decision is logged
 - The `change` gates have no browser check yet, so frontend changes still need a manual look.
 - OpenCode does not report token counts, so those show as n/a in usage reports.
 - The free OpenCode models appear to share one allowance, so the overnight queue waits when all of them are blocked.
-- gpt-oss-120b on Groq is both the last builder fallback and the reviewer's fallback. Only when both fallbacks are used at once do builder and reviewer end up the same model.
-- Muse Ember is the reviewer on the strength of public benchmarks for its earlier version. The reviewer eval exists; its first scored run is still to come.
+- gpt-oss-120b on Groq is both the main reviewer and the last builder fallback. When it builds a change, Muse reviews it; if Muse is also out of allowance, the review fails and the change is blocked.
+- The reviewer eval has one full run so far. Groq caught 48 of 48 flawed diffs with 3 false alarms in 30 clean runs, from guessing about code outside the diff. Muse was cut off by OpenCode's free limit after 12 runs, so it is not yet scored on clean diffs.
 - The `change` gates do not run the security scan yet. CI runs it on every push.
 
 ## Running it
@@ -154,7 +154,7 @@ Promoted cases live in `bakeoff/review_cases_extra.json` and run with every `bak
 
 ### Builder fallback
 
-`change`, `build`, `fix`, `complete` and `autopilot` all try builder models in order and move on when one is blocked (usage limit, unavailable, not found, or an error within seconds). The default order is beam-free, nemotron-3.5-super-vl-free, groq/openai/gpt-oss-120b, following the bake-off. Nemotron 3 Ultra is left out because it hit tool errors on every bake-off run. The `change` reviewer is Muse Ember 1.1 (`opencode/muse-ember-1.1-free`) through OpenCode, with Groq as fallback; choose another with `--llm groq` or `--llm ollama`. Change it with `--builders a,b,c` (on `change`) or the `PIPELINE_BUILDERS` environment variable. A blocked model stays skipped for the rest of the process. The `change` report lists which model did the work and which were skipped, and why. If all are blocked the command stops with a clear message.
+`change`, `build`, `fix`, `complete` and `autopilot` all try builder models in order and move on when one is blocked (usage limit, unavailable, not found, or an error within seconds). The default order is beam-free, nemotron-3.5-super-vl-free, groq/openai/gpt-oss-120b, following the bake-off. Nemotron 3 Ultra is left out because it hit tool errors on every bake-off run. The `change` reviewer is gpt-oss-120b on Groq, with Muse Ember 1.1 (`opencode/muse-ember-1.1-free`) through OpenCode as fallback (`--llm groq-muse`, the default); choose another with `--llm groq`, `--llm muse` or `--llm ollama`. Groq has its own allowance, so reviews do not use up the OpenCode allowance the builders share. Change it with `--builders a,b,c` (on `change`) or the `PIPELINE_BUILDERS` environment variable. A blocked model stays skipped for the rest of the process. The `change` report lists which model did the work and which were skipped, and why. If all are blocked the command stops with a clear message.
 
 The OpenCode free models appear to share one allowance. Beam-free was tested in the bake-off, and Groq answered a test prompt through OpenCode. Ollama is not in the default list: OpenCode needs an Ollama provider in its config and a context of 64k or more, which is heavy on a 16 GB Mac. To try it, set up the provider and run `opencode run --model ollama/<model> "reply with the word ok"` before adding it to `PIPELINE_BUILDERS`.
 

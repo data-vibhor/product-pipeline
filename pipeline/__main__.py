@@ -94,9 +94,9 @@ def main() -> None:
     ch.add_argument("--file", action="store_true", help="read the request from the file given")
     ch.add_argument(
         "--llm",
-        choices=["muse", "groq", "ollama"],
-        default="muse",
-        help="reviewer: muse (Muse Ember via OpenCode, Groq as fallback), groq or ollama",
+        choices=["groq-muse", "groq", "muse", "ollama"],
+        default="groq-muse",
+        help="reviewer: groq-muse (Groq gpt-oss-120b, Muse Ember via OpenCode as fallback), groq, muse or ollama",
     )
     ch.add_argument("--rounds", type=int, default=2, help="build and fix rounds")
     ch.add_argument("--no-review", action="store_true", help="skip the model review of the diff")

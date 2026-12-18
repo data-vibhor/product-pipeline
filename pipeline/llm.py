@@ -196,12 +196,35 @@ class FallbackClient:
         raise RuntimeError("Every reviewer failed. " + " | ".join(errors))
 
 
+def model_id(client: LLM) -> str:
+    """The id a builder chain would use for this client, for example groq/openai/gpt-oss-120b."""
+    if isinstance(client, GroqClient):
+        return f"groq/{client.model}"
+    return str(getattr(client, "model", ""))
+
+
+def without_builders(llm: LLM, builders: list[str]) -> LLM:
+    """Drop fallback reviewers that built this change, so no model reviews its own work.
+
+    A single reviewer the owner picked by name is left as it is.
+    """
+    if not isinstance(llm, FallbackClient):
+        return llm
+    kept = [c for c in llm.clients if model_id(c) not in builders]
+    return FallbackClient(kept) if kept and len(kept) < len(llm.clients) else llm
+
+
 def get_client(name: str) -> LLM:
     load_env()
     if name == "ollama":
         return OllamaClient()
     if name == "groq":
         return GroqClient()
+    if name == "groq-muse":
+        # Default change reviewer, decided 18 Dec 2026: Groq first (its own allowance, caught
+        # 48 of 48 flawed diffs in the reviewer eval), Muse Ember as fallback.
+        reviewers: list[LLM] = [GroqClient()] if os.environ.get("GROQ_API_KEY") else []
+        return FallbackClient([*reviewers, OpenCodeClient()])
     if name == "muse":
         clients: list[LLM] = [OpenCodeClient()]
         if os.environ.get("GROQ_API_KEY"):

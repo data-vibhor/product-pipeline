@@ -27,7 +27,7 @@ from pipeline.build import (
     run_opencode,
 )
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
-from pipeline.llm import LLM
+from pipeline.llm import LLM, without_builders
 from pipeline.repair import generate_checked
 from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verdict_for
 from pipeline.rulecheck import check_app, summarize
@@ -385,7 +385,7 @@ def run_change(
     if llm is not None and patch and not stopped:
         with usage.activate(recorder), usage.stage("review"):
             try:
-                result.issues = review_diff(llm, request, patch)
+                result.issues = review_diff(without_builders(llm, result.builders_used), request, patch)
                 result.review_verdict = verdict_for(result.issues)
             except usage.BudgetExceeded as err:
                 gates.append(Gate("budget", False, str(err)))
