@@ -15,14 +15,14 @@ from pathlib import Path
 from pipeline.build import run_opencode
 
 # Order follows the bake-off (docs/evidence/bakeoff-results.md), decided 17 Dec 2026.
-# Beam: 17 of 17 fixed, no regressions, median 102 s. Nemotron 3.5 Super VL: 13 of 13 runs
-# on 5 bugs, median 168 s. Nemotron 3 Ultra is left out: tool errors on every bake-off run.
-# Muse Ember is the change reviewer (pipeline/llm.py), so it is kept out of this chain:
-# a model should not review its own work.
-# Groq answered a test prompt through OpenCode and runs on a separate allowance.
+# Nemotron 3.5 Super VL: 13 of 13 runs on 5 bugs, median 168 s. Nemotron 3 Ultra is left out:
+# tool errors on every bake-off run. Beam (17 of 17 in the bake-off) was removed on 18 Dec 2026:
+# OpenCode no longer lists it (`opencode models` on the owner's Mac, checked by pipeline doctor).
+# Muse Ember is the reviewer's fallback (pipeline/llm.py), so it is kept out of this chain:
+# a model should not review its own work. gpt-oss-120b is the main reviewer; when it builds,
+# pipeline/llm.py without_builders hands that review to Muse.
 # Ollama is left out: OpenCode needs a provider set up for it and a 64k context.
 DEFAULT_CHAIN = [
-    "opencode/beam-free",
     "opencode/nemotron-3.5-super-vl-free",
     "groq/openai/gpt-oss-120b",
 ]
