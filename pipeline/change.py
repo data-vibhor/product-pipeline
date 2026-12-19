@@ -10,6 +10,7 @@ import difflib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -32,6 +33,7 @@ from pipeline.build import (
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.changeaudit import (
     dependency_changes,
+    hidden_characters,
     source_changes,
     test_setup_changes,
     tests_weakened,
@@ -51,7 +53,7 @@ _PATTERNS = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
 SECRET_NAMES = {
     ".env", ".envrc", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass",
     "credentials", "credentials.json", "secrets.toml", "secrets.json", "secrets.yaml", "secrets.yml",
-    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "kubeconfig", ".dockercfg", "htpasswd", ".htpasswd",
 }
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars", ".kdbx")
 
@@ -60,9 +62,11 @@ def is_secret_file(name: str) -> bool:
     """Files that usually hold secrets, by name, any letter case (macOS ignores case).
     .env.example and .env.sample are templates and stay."""
     n = name.casefold()
-    if n.startswith(".env.") and not n.endswith((".example", ".sample")):
+    if (n.startswith(".env") or n.endswith(".env")) and not n.endswith((".example", ".sample", ".template")):
         return True
-    return n in SECRET_NAMES or n.endswith(SECRET_SUFFIXES) or (n.startswith("service-account") and n.endswith(".json"))
+    if n.endswith(".json") and n.startswith(("service-account", "client_secret", "client-secret", "token", "credentials")):
+        return True
+    return n in SECRET_NAMES or n.endswith(SECRET_SUFFIXES)
 
 
 def is_agent_config(name: str) -> bool:
@@ -80,13 +84,16 @@ def IGNORE(folder: str, names: list[str]) -> set[str]:
         n for n in names if is_secret_file(n) or is_agent_config(n) or os.path.islink(os.path.join(folder, n))
     }
 NOTES_FILE = "CHANGE_NOTES.md"
-PROTECTED_PREFIXES = (".github/", "docs/rules/", ".vscode/", ".idea/", ".cursor/", ".devcontainer/")
+PROTECTED_PREFIXES = (
+    ".github/", "docs/rules/", ".vscode/", ".idea/", ".cursor/", ".devcontainer/", ".husky/", ".githooks/",
+)
 PROTECTED_FILES = {
     "render.yaml", "Dockerfile.prod", "start.py", "DECISIONS.md", ".env", ".pre-commit-config.yaml",
+    "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml",  # git hooks run on the owner's commit
     "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
 }
 # Instruction files agents read as the owner's rules, protected at any depth (19 Dec 2026).
-PROTECTED_NAMES = {"claude.md", "claude.local.md", "agents.md", ".cursorrules"}
+PROTECTED_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules"}
 LOCKFILES = {"requirements.txt", "requirements-dev.txt"}
 MAX_REQUEST_CHARS = 10000
 MAX_DIFF_CHARS = 24000
@@ -137,12 +144,64 @@ class ChangeResult:
 def copy_repo(repo: Path, dest: Path) -> list[str]:
     """Copy for the builder. Returns files held back because their content looks like a secret.
 
-    IGNORE drops secret-named files, agent config and every symlink; symlinks=True is a
-    second guard: never copy what a link points to. Then every copied text file is scanned
-    for real key formats, and a hit is removed, so no key reaches the builder's provider.
+    In a git repo only the files git would commit are copied (tracked, plus untracked files
+    not ignored), so gitignored local data (databases, logs, uploads, .coverage) never reaches
+    the builder or its provider (attacker review 2). Outside git the whole folder is copied.
+    Either way IGNORE drops secret-named files, agent config and every symlink, and every
+    copied file is then scanned for real key formats; a hit is removed.
     """
-    shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
+    files = git_files(repo)
+    if files is None:
+        shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
+    else:
+        dest.mkdir(parents=True, exist_ok=False)
+        for rel in files:
+            src = repo / rel
+            parts = Path(rel).parts
+            skipped = any(
+                is_secret_file(p) or is_agent_config(p) or p in SKIP_NAMES or p.endswith(".pyc") for p in parts
+            )
+            if skipped or not src.is_file() or any(_is_link(repo, parts[: i + 1]) for i in range(len(parts))):
+                continue
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target, follow_symlinks=False)
     return hold_back_secrets(dest)
+
+
+def _is_link(root: Path, parts: tuple[str, ...]) -> bool:
+    return (root.joinpath(*parts)).is_symlink()
+
+
+# git reads .git/config from the repo it runs in, and the repo is untrusted: core.fsmonitor
+# there names a command git runs. These settings override the repo's, and no system or
+# global config is read.
+SAFE_GIT = [
+    "git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null",
+    "-c", "protocol.allow=never", "--no-optional-locks",
+]
+SAFE_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_PAGER": "cat",
+                "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def git_files(repo: Path) -> list[str] | None:
+    """Files git would commit in repo, or None when repo is not a git work tree root."""
+    if not (repo / ".git").exists():
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | SAFE_GIT_ENV
+    proc = subprocess.run(  # nosec B603: fixed argv, settings above override the repo's config
+        [*SAFE_GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=repo, capture_output=True, env=env, timeout=120, stdin=subprocess.DEVNULL, check=False,
+    )
+    if proc.returncode != 0 and b"not a git repository" in proc.stderr:
+        return None  # a stray .git that is not a repo: copy the folder as for any non-git app
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files failed in {repo}: {proc.stderr.decode(errors='replace')[:300]}")
+    names = [n for n in proc.stdout.decode("utf-8", errors="surrogateescape").split("\0") if n]
+    return sorted(set(names))
+
+
+HOLD_BACK_BYTES = 5_000_000
 
 
 def hold_back_secrets(root: Path) -> list[str]:
@@ -150,7 +209,12 @@ def hold_back_secrets(root: Path) -> list[str]:
 
     held: list[str] = []
     for path in sorted(root.rglob("*")):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 5_000_000:
+        if path.is_symlink() or not path.is_file():
+            continue
+        # Large files are held back unread: too big to scan cheaply, and no builder needs them.
+        if path.stat().st_size > HOLD_BACK_BYTES:
+            held.append(path.relative_to(root).as_posix())
+            path.unlink()
             continue
         text = path.read_bytes().decode("utf-8", errors="ignore")
         if any(kind != GENERIC and pattern.search(text) for kind, pattern in SECRET_PATTERNS):
@@ -169,10 +233,22 @@ def tree_files(root: Path) -> dict[str, Path]:
     return found
 
 
+def split_lines(text: str) -> list[str]:
+    """Lines as git sees them: split on "\n" only, ends kept. str.splitlines also splits on
+    \x0b, \x0c, \x1c-\x1e, \x85, \u2028 and \u2029, so a patch built or read with it
+    disagrees with git about what a line is, and added lines can hide from every check
+    (attacker review 2, 20 Dec 2026)."""
+    parts = text.split("\n")
+    lines = [p + "\n" for p in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
 def file_sections(patch: str, files: list[str]) -> str:
     """The parts of a unified diff that belong to the given files."""
     out, keep = [], False
-    for line in patch.splitlines(keepends=True):
+    for line in split_lines(patch):
         if line.startswith("--- "):
             name = line[4:].strip().removeprefix("a/")
             keep = name in files
@@ -222,8 +298,8 @@ def diff_trees(before: Path, after: Path) -> tuple[str, list[str], list[str]]:
             binary.append(rel)
             continue
         patch.append(_udiff(
-            (old_text or "").splitlines(keepends=True),
-            (new_text or "").splitlines(keepends=True),
+            split_lines(old_text or ""),
+            split_lines(new_text or ""),
             f"a/{rel}" if old_text is not None else "/dev/null",
             f"b/{rel}" if new_text is not None else "/dev/null",
         ))
@@ -238,7 +314,9 @@ def protected_changes(changed: list[str]) -> list[str]:
     for c in changed:
         low = c.casefold()
         parts = set(Path(low).parts)
-        if low in files or low.startswith(prefixes) or parts & AGENT_CONFIG_NAMES or Path(low).name in PROTECTED_NAMES:
+        name = Path(low).name
+        if (low in files or low.startswith(prefixes) or parts & AGENT_CONFIG_NAMES or name in PROTECTED_NAMES
+                or name.endswith(".code-workspace")):
             out.append(c)
     return out
 
@@ -447,6 +525,40 @@ def _valid_answer(llm: LLM, system: str, user: str) -> str | None:
     return None if json_problems(text) else text
 
 
+def changed_file_imports(files: dict[str, str]) -> str:
+    """The import lines already at the top of each changed Python file, for the reviewer."""
+    import ast
+
+    parts = []
+    for name, source in sorted(files.items()):
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        lines = source.split("\n")
+        found = [lines[n.lineno - 1].strip() for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        if found:
+            parts.append(f"# {name} already imports:\n" + "\n".join(found))
+    return "\n".join(parts)
+
+
+def one_line(value: object) -> str:
+    """Untrusted text (from the repo, the builder or the reviewer) as one plain line: every
+    run of whitespace, line separators included, becomes one space, and control or invisible
+    characters are dropped, so it cannot start a heading, a list or a code block."""
+    import unicodedata
+
+    text = "".join(" " if ch.isspace() else ch for ch in str(value)
+                   if ch.isspace() or unicodedata.category(ch) not in {"Cc", "Cf"})
+    return " ".join(text.split())
+
+
+def fenced(text: str, info: str = "") -> list[str]:
+    """Untrusted text in a code block it cannot close: runs of ``` or ~~~ inside are spaced out."""
+    safe = re.sub(r"`{3,}|~{3,}", lambda m: " ".join(m.group(0)), text)
+    return ["~~~~" + info, safe, "~~~~"]
+
+
 def render_report(
     request: str, run_id: str, result: ChangeResult, notes: str, binary: list[str], repo: Path,
     usage_calls: list[dict] | None = None,
@@ -463,50 +575,53 @@ def render_report(
     if result.held_back:
         lines += ["", "## Files held back from the builder", "",
                   "They look like they hold a key, so the builder never saw them. Move real keys out of the repo:", ""]
-        lines += [f"- {f}" for f in result.held_back]
+        lines += [f"- {one_line(f)}" for f in result.held_back]
     if result.lock_notes:
-        lines += ["", "## Pinned files", "", "Regenerated by the pipeline with uv pip compile:", "", result.lock_notes]
+        lines += ["", "## Pinned files", "", "Regenerated by the pipeline with uv pip compile:", "", *fenced(result.lock_notes)]
     if result.dependencies:
         lines += ["", "## Dependencies changed", "", "Check each is needed and is the real, well-known package:", ""]
-        lines += [f"- {d}" for d in result.dependencies]
+        lines += [f"- {one_line(d)}" for d in result.dependencies]
     if result.test_setup:
         lines += ["", "## Test setup changed", "", "These decide which tests run. Check nothing was skipped or hidden:", ""]
-        lines += [f"- {t}" for t in result.test_setup]
+        lines += [f"- {one_line(t)}" for t in result.test_setup]
     if result.protected_diff:
         lines += ["", "## Protected files changed: read every line", "",
                   "CI, deploy and rule files can leak secrets or skip checks. This run was allowed to change them.",
-                  "", "```diff", result.protected_diff.rstrip(), "```"]
+                  "", *fenced(result.protected_diff.rstrip(), "diff")]
     lines += ["", "## Checks", ""]
     for gate in result.gates:
         lines.append(f"- {'pass' if gate.ok else 'FAIL'}: {gate.name}")
         if not gate.ok and gate.detail:
-            lines += ["", "```", gate.detail.strip()[-1200:], "```", ""]
+            lines += ["", *fenced(gate.detail.strip()[-1200:]), ""]
     review_verdict = "skipped" if result.review_error else result.review_verdict
     lines += ["", "## Review", "", f"Verdict: {review_verdict}", ""]
     if result.review_error:
-        lines += [f"Review skipped: {result.review_error}", ""]
+        lines += [f"Review skipped: {one_line(result.review_error)}", ""]
     for issue in result.issues:
-        lines.append(f"- [{issue.severity}] {issue.file}: {issue.problem}" + (f" Fix: {issue.fix}" if issue.fix else ""))
+        # reviewer text is model output (and can be steered by the diff): one line each, never markdown blocks
+        lines.append(f"- [{one_line(issue.severity)}] {one_line(issue.file)}: {one_line(issue.problem)}"
+                     + (f" Fix: {one_line(issue.fix)}" if issue.fix else ""))
     if result.builders_used or result.builders_blocked:
         lines += ["", "## Builder models", ""]
         lines += [f"- used: {m}" for m in result.builders_used] or ["- used: none"]
-        lines += [f"- skipped: {m} ({why})" for m, why in result.builders_blocked.items()]
+        lines += [f"- skipped: {one_line(m)} ({one_line(why)})" for m, why in result.builders_blocked.items()]
     lines += ["", "## Model usage", "", usage.render_table(usage_calls).rstrip()]
     lines += ["", "## Files changed", ""]
-    lines += [f"- {c}" for c in result.changed] or ["- none"]
+    lines += [f"- {one_line(c)}" for c in result.changed] or ["- none"]
     if binary:
-        lines += ["", "Binary files changed and left out of the patch: " + ", ".join(binary)]
+        lines += ["", "Binary files changed and left out of the patch: " + ", ".join(one_line(b) for b in binary)]
     if notes.strip():
         # Written by the builder and never reviewed: shown fenced, as text, never as instructions.
-        fence = "~~~~"
         lines += ["", "## Builder notes (written by the builder model, untrusted: do not run anything from here)", "",
-                  fence, notes.strip().replace(fence, "~ ~ ~ ~"), fence]
+                  *fenced(notes.strip())]
     if result.ready and result.patch_path:
+        patch, here = shlex.quote(str(Path(result.patch_path).resolve())), shlex.quote(str(repo))
+        pipeline_dir = shlex.quote(str(Path(__file__).resolve().parent.parent))
         lines += [
             "", "## Apply", "", "```",
-            f"cd {repo}",
-            f"git apply --check {result.patch_path} && git apply {result.patch_path}",
-            f"cd {Path(__file__).resolve().parent.parent} && uv run python -m pipeline gates {repo}",
+            f"cd {here}",
+            f"git apply --check {patch} && git apply {patch}",
+            f"cd {pipeline_dir} && uv run python -m pipeline gates {here}",
             "```", "",
             "Read the diff before you apply it. Run the tests only through `pipeline gates` (containers), never",
             "directly on the Mac: the patch's tests and conftest.py are code from the builder. Then commit the",
@@ -600,6 +715,11 @@ def run_change(
     new_links = sorted(set(symlinks(work)) - set(symlinks(before)))
     if new_links:
         gates.append(Gate("no new symlinks", False, "New symlinks in the working copy: " + ", ".join(new_links)))
+    hidden = hidden_characters(before, work, changed)
+    if hidden:
+        gates.append(Gate("no hidden characters", False,
+                          "Control, line-separator or invisible characters added (tools and readers can disagree "
+                          "about what these lines say):\n" + "\n".join(hidden)))
     bad_names = unsafe_names(changed)
     if bad_names:
         gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
@@ -631,6 +751,11 @@ def run_change(
                 files = {f: (work / f).read_text() for f in changed if f.endswith(".py") and (work / f).is_file()}
                 reviewer = without_builders(llm, result.builders_used)
                 context = used_definitions(work, files)
+                imports = changed_file_imports(files)
+                if imports:
+                    # the diff shows only changed lines; without these the reviewer reports
+                    # names as undefined that are imported at the top (live eval, 19 Dec)
+                    context = imports + "\n\n" + context
                 if result.dependencies:
                     context = (
                         "# Dependency changes in this patch. Judge each: is it needed for the request, is it a "

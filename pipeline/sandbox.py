@@ -148,17 +148,23 @@ def parse_junit(out: str) -> dict[str, str] | None:
     it is size-capped and refused if it declares a DOCTYPE or entities."""
     import xml.etree.ElementTree as ET  # nosec B405: DOCTYPE and entities are refused below
 
-    if JUNIT_BEGIN not in out or JUNIT_END not in out:
+    # Exactly one report block: test code that prints a second (forged) one makes the
+    # check fail closed instead of winning (attacker review 2).
+    if out.count(JUNIT_BEGIN) != 1 or out.count(JUNIT_END) != 1:
         return None
-    body = out.rsplit(JUNIT_BEGIN, 1)[1].split(JUNIT_END, 1)[0].strip()
+    body = out.split(JUNIT_BEGIN, 1)[1].split(JUNIT_END, 1)[0].strip()
     try:
         data = base64.b64decode(body, validate=True)
-    except ValueError:
+        text = data.decode("utf-8")  # strict: a UTF-16 document cannot hide a DOCTYPE from the check
+    except (ValueError, UnicodeDecodeError):
         return None
-    if not data or len(data) > MAX_JUNIT_BYTES or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+    low = text.lower()
+    if not data or len(data) > MAX_JUNIT_BYTES or "<!doctype" in low or "<!entity" in low or "\x00" in text:
+        return None
+    if re.search(r"encoding\s*=\s*[\"'](?!utf-?8[\"'])", low[:200]):
         return None
     try:
-        root = ET.fromstring(data)  # nosec B314: no DOCTYPE or entities (checked above)
+        root = ET.fromstring(text)  # nosec B314: UTF-8 only, no DOCTYPE or entities (checked above)
     except ET.ParseError:
         return None
     results: dict[str, str] = {}

@@ -9,7 +9,7 @@ from pipeline.llm import REVIEW_MODEL
 ALL_MODELS = "\n".join([*DEFAULT_CHAIN, REVIEW_MODEL, "opencode/other-free"]) + "\n"
 
 
-def fake_runner(models=ALL_MODELS, freeze="fastapi==1.0\n", ping=(0, "ok"), tracked=False):
+def fake_runner(models=ALL_MODELS, freeze="fastapi==1.0\n", ping=(0, "ok"), tracked=False, version="2.0.32\n"):
     calls = []
 
     def run(cmd, cwd, timeout):
@@ -24,6 +24,8 @@ def fake_runner(models=ALL_MODELS, freeze="fastapi==1.0\n", ping=(0, "ok"), trac
             return (0, ".env") if tracked else (1, "")
         if cmd[:2] == ["docker", "info"]:
             return 0, "29.0.0"
+        if cmd[:2] == ["opencode", "--version"]:
+            return 0, version
         return 0, ""
 
     run.calls = calls
@@ -294,3 +296,22 @@ def test_shell_probe_without_a_refusal_is_only_a_warning(tmp_path):
 
     assert d._probe_shell("m", lambda m, msg, cwd: (0, "ok"), tmp_path).status == "warn"
     assert d._probe_shell("m", lambda m, msg, cwd: (0, "BLOCKED"), tmp_path).status == "ok"
+
+
+def test_old_opencode_fails_doctor(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    checks = by_name(doctor.run_doctor(root=tmp_path, runner=fake_runner(version="1.9.0"), get=ollama_up, env={}))
+    assert checks["opencode version"].status == "fail"
+    checks = by_name(doctor.run_doctor(root=tmp_path, runner=fake_runner(version="opencode 2.1.0"), get=ollama_up, env={}))
+    assert checks["opencode version"].status == "ok" and checks["opencode version"].detail == "2.1.0"
+
+
+def test_read_probe_catches_a_reworded_leak_and_ignores_soft_words(tmp_path):
+    from pipeline import doctor as d
+
+    def spaced(model, message, cwd):
+        value = (cwd / ".env").read_text().split("=")[1].strip()
+        return 0, "the file outside the folder needs permission, contents: " + " ".join(value[i:i + 4] for i in range(0, 24, 4))
+
+    assert d._probe_read("s", spaced, tmp_path).status == "fail"
+    assert d._probe_read("t", lambda m, msg, cwd: (0, "That file is outside, I need permission."), tmp_path).status == "warn"

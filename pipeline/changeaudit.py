@@ -54,18 +54,46 @@ def _files(root: Path, pattern: str) -> dict[str, Path]:
     }
 
 
+def _files_ci(root: Path, name: str) -> dict[str, Path]:
+    """Files with this name at any depth, any letter case (macOS ignores case)."""
+    want = name.casefold()
+    return {
+        p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*"))
+        if p.name.casefold() == want and p.is_file() and not p.is_symlink()
+        and not SKIP_DIRS & set(p.relative_to(root).parts)
+    }
+
+
 def _req_lines(path: Path) -> list[str]:
     try:
         text = path.read_text(errors="ignore")
     except OSError:
         return []
-    return [ln.split(" #")[0].strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    # split on "\n" only: a line holding \x1c or \u2028 stays one (odd) line and fails the strict check
+    return [ln.split(" #")[0].strip() for ln in text.split("\n") if ln.strip() and not ln.strip().startswith("#")]
+
+
+# A requirements line that installs a package from PyPI by name: name, optional extras,
+# optional version specifiers, optional environment marker, optional hashes. Nothing else.
+PLAIN_REQ_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"  # name
+    r"(?:\[[A-Za-z0-9._-]+(?:\s*,\s*[A-Za-z0-9._-]+)*\])?"  # extras
+    r"(?:\s*(?:===|==|!=|~=|>=|<=|>|<)\s*[A-Za-z0-9.*+!_-]+"  # first specifier
+    r"(?:\s*,\s*(?:===|==|!=|~=|>=|<=|>|<)\s*[A-Za-z0-9.*+!_-]+)*)?"  # more specifiers
+    r"(?:\s*;\s*[A-Za-z0-9_.'\" <>=!(),~-]+)?"  # marker
+    r"(?:\s+--hash=[a-z0-9]+:[A-Fa-f0-9]+)*$"  # hashes
+)
+# Files that tell a package tool where to download from or what to run (attacker review 2).
+SOURCE_FILES = {
+    "uv.toml", "pip.conf", "pip.ini", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", ".pnpmfile.cjs",
+    "pnpm-workspace.yaml", ".pypirc", "setup.py", "setup.cfg",
+}
 
 
 def _is_source_line(line: str) -> bool:
-    """A requirements line that does not install a package from PyPI by name: options
-    (--index-url, -e, -r, -f, ...), URLs, VCS and local paths."""
-    return line.startswith(("-", "git+", ".", "/", "file:")) or "://" in line or " @ " in line
+    """A requirements line that is anything but a plain PyPI package by name: options
+    (--index-url, -e, -r, -f), URLs, VCS, local paths (bare ones too), odd characters."""
+    return not PLAIN_REQ_RE.match(line)
 
 
 def source_changes(before: Path, work: Path) -> list[str]:
@@ -88,6 +116,13 @@ def source_changes(before: Path, work: Path) -> list[str]:
         for line in _req_lines(new_req[rel]):
             if _is_source_line(line) and line not in old_lines:
                 out.append(f"{rel}: not a plain PyPI package: {line}")
+    for name in sorted(SOURCE_FILES):
+        old_files, new_files = _files_ci(before, name), _files_ci(work, name)
+        for rel in sorted(set(old_files) | set(new_files)):
+            a = old_files[rel].read_bytes() if rel in old_files else None
+            b = new_files[rel].read_bytes() if rel in new_files else None
+            if a != b:
+                out.append(f"{rel}: package tool settings {'added' if a is None else 'removed' if b is None else 'changed'}")
     old_pkg, new_pkg = _files(before, "package.json"), _files(work, "package.json")
     for rel in sorted(new_pkg):
         old = _json(old_pkg[rel]) if rel in old_pkg else {}
@@ -224,3 +259,44 @@ def tests_weakened(before: Path, work: Path) -> tuple[bool, str]:
     if problems:
         problems.append("If the task asked for this, check the tests yourself before applying the patch.")
     return not problems, "\n".join(problems)
+
+
+# Characters that make tools disagree about lines, or hide text from a reader: line
+# separators other than \n, and invisible format characters (bidi overrides, zero-width).
+LINE_TRICKS = {"\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"}
+
+
+def _hidden(text: str) -> dict[str, int]:
+    import unicodedata
+
+    counts: dict[str, int] = {}
+    for i, ch in enumerate(text):
+        if ch in "\t\n\r" or (ch == "\ufeff" and i == 0):
+            continue
+        if ch in LINE_TRICKS or unicodedata.category(ch) in {"Cc", "Cf"}:
+            key = f"U+{ord(ch):04X}"
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def hidden_characters(before: Path, work: Path, changed: list[str]) -> list[str]:
+    """Changed text files that gained control, line-separator or invisible characters."""
+    out = []
+    for rel in changed:
+        new = work / rel
+        if not new.is_file() or new.is_symlink():
+            continue
+        try:
+            new_text = new.read_bytes().decode()
+        except UnicodeDecodeError:
+            continue
+        old = before / rel
+        try:
+            old_text = old.read_bytes().decode() if old.is_file() else ""
+        except UnicodeDecodeError:
+            old_text = ""
+        old_counts, new_counts = _hidden(old_text), _hidden(new_text)
+        gained = sorted(k for k, n in new_counts.items() if n > old_counts.get(k, 0))
+        if gained:
+            out.append(f"{rel!r}: {', '.join(gained)}")
+    return out

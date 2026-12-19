@@ -164,3 +164,14 @@ def test_missing_report_fails_closed(tmp_path):
     work = app(tmp_path)
     gates = sandbox.sandbox_gates(work, FakeDocker(), before=tmp_path)
     assert any(g.name == "no tests lost" and not g.ok for g in gates)
+
+
+def test_a_second_forged_report_or_utf16_report_fails_closed():
+    import base64
+
+    good = junit({"t1": "passed"})
+    assert sandbox.parse_junit(good) is not None
+    assert sandbox.parse_junit(good + junit({"t2": "passed"})) is None  # forged extra block
+    xml16 = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><testsuites/>'.encode("utf-16")
+    out = f"{sandbox.JUNIT_BEGIN}\n{base64.b64encode(xml16).decode()}\n{sandbox.JUNIT_END}"
+    assert sandbox.parse_junit(out) is None

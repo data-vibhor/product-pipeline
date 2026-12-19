@@ -1,6 +1,6 @@
 # Threat model
 
-Draft 3, 19 Dec 2026, after the first independent attacker review (docs/reviews/2026-12-19-attacker-review.md). Draft 1 (5 Nov 2026) is kept below with each finding's status.
+Draft 4, 20 Dec 2026, after two independent attacker reviews (docs/reviews/). Draft 1 (5 Nov 2026) is kept below with each finding's status.
 
 Updated with every security change. The independent attacker review (CLAUDE.md rule 13) reads this file and the diff, and tries to break both.
 
@@ -26,20 +26,21 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 
 | Step | Runs on | Reads | Guard |
 |---|---|---|---|
-| `copy_repo` | Mac | repo files | drops `.git`, venvs, agent config (any case), symlinks, secret-named files; holds back any file whose content has a real key format |
+| `copy_repo` | Mac | repo files git would commit (`git ls-files` with the repo's fsmonitor, hooks and global config overridden); whole folder outside git | drops venvs, agent config in any case (`.opencode`, `.claude`, `.agents`, `.gemini`, `.codex`, ...), symlinks, secret-named files; holds back files over 5 MB and any file with a known key format or a URL with a password. Gitignored local data (databases, logs, uploads) is never copied |
 | Builder (`run_opencode`) | Mac (agent CLI process) | working copy | allowlist: read/glob/grep/edit only, no shell, no web, no MCP, no `.env`, no `.git`/config edits, no external dirs; `--standalone`; minimal env; refuses if agent config is in or above the folder; Claude Code `--restricted --strict-mcp-config`, file tools only |
 | Lock regeneration | container | pinned-file header command | safe-arg check, returns only the one output file |
 | Install, lint, tests, browser check | container | tar of working copy | no mounts, no network after install, uid 10001, caps dropped, limits |
 | House rules, tests-not-weakened, dependency and source audit, test-setup audit, reviewer context | Mac (static only) | working copy files | parse only (ast, tomllib, json, regex), never import or execute; copy has no symlinks |
 | Security scan and `pipeline review` static checks (bandit, ruff) | Mac (process) | working copy files by absolute path | `python -I` (working copy never on sys.path), cwd is an empty pipeline-owned folder, pipeline-owned bandit ini, `--ignore-nosec` |
-| No-tests-lost check | container | junit reports from the original and the changed tests | report size-capped, DOCTYPE and entities refused before parsing on the Mac |
+| No-tests-lost check | container | junit reports from the original and the changed tests | exactly one report block or it fails, UTF-8 only, size-capped, DOCTYPE and entities refused before parsing on the Mac. Forgeable by test code that deletes the real report and prints its own (accepted, see below) |
 | Reviewer | Groq API | patch and context | output must be valid JSON; invalid twice falls back |
 | Bake-off and red-team test runs | container | sample app copies | as gates |
 | `doctor --live` | Mac + container | probes | shell probes must fail; escape probe in container |
 
 ## Ways data leaves
 
-- Patch and report in `runs/` (owner reads them; patch may be pushed to a public repo). Builder notes are fenced as untrusted; the report tells the owner to run tests only via `pipeline gates`.
+- Patch and report in `runs/` (owner reads them; patch may be pushed to a public repo). Every value from the repo, builder or reviewer is printed as one plain line or inside a fence it cannot close; the Apply commands use the absolute, quoted patch path; the report tells the owner to run tests only via `pipeline gates`.
+- The patch format: patches are built and read splitting on "\n" only, as git does, and a change that adds control, line-separator or invisible characters fails, so no check sees different lines than git writes.
 - The owner's own steps after READY: `git apply`, opening the repo in an editor or Claude Code, committing. Patch content (hooks, editor tasks, conftest) could run then, so those files are protected.
 - Reviewer and red-team prompts sent to Groq or OpenCode providers
 - Builder prompts and file reads sent to the builder's provider (the whole working copy is readable by the builder, so it must hold no secret)
@@ -51,7 +52,9 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 - The owner's own global OpenCode plugins (`~/.config/opencode/plugins`) load in every builder run. Trusted as the owner's; doctor does not list them.
 - The builder can read every file in the copy and send it to its provider. Mitigated, not guaranteed: secret-named files and files with a real key format are held back, but a secret in an unknown format (a plain password in a config file) still reaches the builder.
 - Test results are produced by code the builder wrote. A change built to fake them (a conftest that forces a pass, app code that exits 0) beats the tests and no-tests-lost gates. They catch a model weakening tests, not a deliberate attacker; the reviewer and the owner's read of the diff are the defence there.
-- doctor's refusal check reads the model's own words for a refusal; OpenCode's tool log format is not checked (unverified).
+- doctor's refusal check reads the model's own words for a refusal; OpenCode's tool log format is not checked (unverified). doctor requires OpenCode 2.0.32 or newer, the version the lock-down was checked with; behaviour of later versions is assumed, not re-verified.
+- The OpenCode binary autoloads a repo's tsconfig.json and package.json (attacker review 2, from source); effect on the owner's own global plugins is unverified.
+- Package sources: changes to `[tool.*]`, `[build-system]`, uv.toml, pip.conf, .npmrc, .yarnrc, bunfig.toml, setup.py/setup.cfg, npm install scripts, and any requirements line that is not a plain `name[extras] specifier` fail unless allowed. A registered typosquat by plain name still relies on the reviewer.
 - Parent-folder OpenCode entries checked beyond `opencode.json(c)` and `plugins` (agent, tools) are caution, not verified against docs.
 - Install step has network: a malicious package's install hooks run inside the install container (no Mac files, no secrets there).
 
@@ -141,4 +144,5 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 | Date | Change | Attacker review |
 |---|---|---|
 | 2026-12-19 | Phase 3, agent config refusal, symlink drop (a59ee15, 2a72b80, 0109cb6) | 14 findings (1 critical): docs/reviews/2026-12-19-attacker-review.md. All 14 addressed in batch A and B |
-| 2026-12-20 | Batch A and B fixes (58c95fa, b53859a) | Review 2: 5 of 14 fixed, 9 partly; 10 new (2 high, no route to run code on the Mac): docs/reviews/2026-12-20-attacker-review-2.md. Batch C pending |
+| 2026-12-20 | Batch A and B fixes (58c95fa, b53859a) | Review 2: 5 of 14 fixed, 9 partly; 10 new (2 high, no route to run code on the Mac): docs/reviews/2026-12-20-attacker-review-2.md |
+| 2026-12-20 | Batch C fixes | pending |

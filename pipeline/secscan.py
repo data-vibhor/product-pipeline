@@ -33,7 +33,8 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("Stripe key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}")),
-    ("database URL with a password", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s:/@]+:[^\s@]{6,}@")),
+    # any scheme (postgresql+asyncpg, rediss, amqp, ...) with user:password@ (attacker review 2)
+    ("URL with a password", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@'\"]+:[^\s@/'\"]{6,}@")),
     (
         "hard-coded password or secret",  # GENERIC below
         re.compile(
@@ -57,7 +58,8 @@ def _added_lines(patch: str) -> list[tuple[str, str]]:
     out, current = [], ""
     old_left = new_left = 0
     prev = ""
-    for line in patch.splitlines():
+    # split on "\n" only, as git does (see change.split_lines)
+    for line in patch.split("\n"):
         if old_left <= 0 and new_left <= 0:
             match = HUNK_RE.match(line)
             if match:

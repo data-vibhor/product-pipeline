@@ -7,6 +7,7 @@ only: nothing here imports from other pipeline modules.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess  # nosec B404
 import tempfile
@@ -115,9 +116,10 @@ def write_reports(report: QueueReport, report_dir: Path) -> None:
     for item in report.items:
         cells = [item["task"], item["status"], item["run_id"], item["attempts"], item["note"]]
         lines.append("| " + " | ".join(_cell(value) for value in cells) + " |")
-    lines += ["", "## Apply in this order", ""]
+    lines += ["", "## Apply in this order", "", "From the app folder, after reading each patch:", "", "```"]
     for patch in report.patches:
-        lines.append(f"git apply -p1 {patch}")
+        lines.append(f"git apply -p1 {shlex.quote(str(Path(patch).resolve()))}")
+    lines.append("```")
     (report_dir / "queue-report.md").write_text("\n".join(lines).rstrip() + "\n")
 
 

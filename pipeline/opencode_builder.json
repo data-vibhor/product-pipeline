@@ -98,6 +98,16 @@
           "effect": "deny"
         },
         {
+          "action": "read",
+          "resource": ".env*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env*",
+          "effect": "deny"
+        },
+        {
           "action": "edit",
           "resource": ".opencode/**",
           "effect": "deny"
@@ -198,6 +208,51 @@
           "effect": "deny"
         },
         {
+          "action": "edit",
+          "resource": ".agents/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".gemini/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".codex/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "GEMINI.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".husky/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".githooks/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "uv.toml",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".npmrc",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "lefthook.yml",
+          "effect": "deny"
+        },
+        {
           "action": "external_directory",
           "resource": "*",
           "effect": "deny"
@@ -246,6 +301,16 @@
         {
           "action": "read",
           "resource": ".env.*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": ".env*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env*",
           "effect": "deny"
         },
         {

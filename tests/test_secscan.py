@@ -16,7 +16,7 @@ FAKE = {
     "AWS access key": "AWS_KEY = AKIA" + "ABCDEFGHIJKLMNOP",
     "GitHub token": "token = ghp_" + "a" * 36,
     "private key": "-----BEGIN RSA PRIVATE KEY-----",
-    "database URL with a password": 'DB = "postgresql://app:Sup3rS3cret@db.neon.tech/neondb"',
+    "URL with a password": 'DB = "postgresql://app:Sup3rS3cret@db.neon.tech/neondb"',
     "hard-coded password or secret": 'SECRET_KEY = "f8a9c2e1b7d64a3f9e0c"',
 }
 

@@ -64,7 +64,11 @@ CLAUDE_CODE_DENIED = "Bash,WebFetch,WebSearch"
 # from .claude/settings.json, so a poisoned repo could run code on the Mac through them.
 # The builder's copy never holds them and run_opencode refuses to start where any exists
 # (Phase 3, 19 Dec 2026). AGENTS.md and CLAUDE.md are only text, so they stay.
-AGENT_CONFIG_NAMES = frozenset({".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json"})
+# .agents: OpenCode loads skills from it (config/discovery.ts); .gemini and .codex: other
+# agent CLIs' project settings, which can start MCP servers (attacker review 2).
+AGENT_CONFIG_NAMES = frozenset({
+    ".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json", ".agents", ".gemini", ".codex",
+})
 # In folders above the working folder, ~/.opencode holds the OpenCode binary, so only
 # entries that change what OpenCode loads count there.
 PARENT_OPENCODE_ENTRIES = ("opencode.json", "opencode.jsonc", "plugins", "plugin", "agent", "agents", "tool", "tools")
