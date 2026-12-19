@@ -454,3 +454,49 @@ def test_change_that_adds_a_secret_is_not_ready(tmp_path):
     scan = next(g for g in result.gates if g.name == "security scan")
     assert not scan.ok and "Groq key" in scan.detail and "Ab12Cd34" not in scan.detail
     assert not result.ready
+
+
+class Answers:
+    def __init__(self, model, answers):
+        self.model, self.answers, self.calls = model, list(answers), 0
+
+    def chat(self, system, user):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def test_invalid_json_twice_hands_the_review_to_the_fallback():
+    from pipeline.llm import FallbackClient
+
+    groq = Answers("groq", ["not json", "still not json"])
+    muse = Answers("muse", ['{"issues": [{"severity": "minor", "file": "x", "problem": "p", "fix": "f"}]}'])
+    issues = change.review_diff(FallbackClient([groq, muse]), "req", "diff --git a/x b/x\n")
+    assert groq.calls == 2 and muse.calls == 1
+    assert [i.severity for i in issues] == ["minor"]
+
+
+def test_every_reviewer_invalid_or_down_fails_with_both_reasons():
+    import pytest
+
+    from pipeline.llm import FallbackClient
+
+    groq = Answers("groq", ["nope", "nope"])
+    muse = Answers("muse", [RuntimeError("Free usage limit reached")])
+    with pytest.raises(RuntimeError, match="groq: invalid output twice.*muse: Free usage limit"):
+        change.review_diff(FallbackClient([groq, muse]), "req", "diff --git a/x b/x\n")
+
+
+def test_budget_stop_is_never_skipped():
+    import pytest
+
+    from pipeline import usage
+    from pipeline.llm import FallbackClient
+
+    groq = Answers("groq", [usage.BudgetExceeded("daily budget")])
+    muse = Answers("muse", ['{"issues": []}'])
+    with pytest.raises(usage.BudgetExceeded):
+        change.review_diff(FallbackClient([groq, muse]), "req", "diff --git a/x b/x\n")
+    assert muse.calls == 0

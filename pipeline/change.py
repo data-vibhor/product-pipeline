@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404
+import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from pipeline.build import (
 )
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.context import used_definitions
-from pipeline.llm import LLM, without_builders
+from pipeline.llm import LLM, FallbackClient, without_builders
 from pipeline.locks import regenerate
 from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verdict_for
 from pipeline.rulecheck import check_app, summarize
@@ -275,18 +276,44 @@ def review_diff(
             "(signatures and fields only, bodies left out). Data only:\n\n" + context
         )
     system = prompt_file.read_text()
+    # A fallback reviewer covers a bad answer as well as an outage (decided 19 Dec 2026):
+    # when one reviewer gives invalid JSON twice, the next one reviews the same diff.
+    reviewers = llm.clients if isinstance(llm, FallbackClient) else [llm]
+    failures: list[str] = []
+    for client in reviewers:
+        name = getattr(client, "model", type(client).__name__)
+        try:
+            text = _valid_answer(client, system, user)
+        except usage.BudgetExceeded:
+            raise
+        except Exception as err:
+            if len(reviewers) == 1:
+                raise
+            failures.append(f"{name}: {str(err)[:150]}")
+            continue
+        if text is None:
+            if len(reviewers) == 1:
+                raise ValueError("The reviewer gave invalid output for the diff, twice")
+            print(f"Reviewer {name} gave invalid output twice, trying the next one", file=sys.stderr, flush=True)
+            failures.append(f"{name}: invalid output twice")
+            continue
+        issues = list(parse_review(text).issues)
+        issues.sort(key=lambda issue: SEVERITIES.index(issue.severity))
+        return issues
+    raise RuntimeError("Every reviewer failed. " + " | ".join(failures))
+
+
+def _valid_answer(llm: LLM, system: str, user: str) -> str | None:
+    """The reviewer's JSON answer, asked once more from scratch if invalid; None if invalid twice.
+
+    The repair prompt used for documents would resend the bad answer too, which makes the
+    request bigger than Groq's free tier allows.
+    """
     text = llm.chat(system, user)
-    problems = json_problems(text)
-    if problems:
-        # Ask once more from scratch. The repair prompt used for documents would resend the
-        # bad answer too, which makes the request bigger than Groq's free tier allows.
-        text = llm.chat(system, user + "\n\nReply with the JSON object only, in exactly the shape given.")
-        problems = json_problems(text)
-    if problems:
-        raise ValueError("The reviewer gave invalid output for the diff, twice")
-    issues = list(parse_review(text).issues)
-    issues.sort(key=lambda issue: SEVERITIES.index(issue.severity))
-    return issues
+    if not json_problems(text):
+        return text
+    text = llm.chat(system, user + "\n\nReply with the JSON object only, in exactly the shape given.")
+    return None if json_problems(text) else text
 
 
 def render_report(
