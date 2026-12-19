@@ -64,6 +64,25 @@ def _files_ci(root: Path, name: str) -> dict[str, Path]:
     }
 
 
+REQUIREMENT_PATTERNS = ("*requirements*.txt", "*requirements*.in", "constraints*.txt", "constraints*.in")
+
+
+def requirement_files(root: Path) -> dict[str, Path]:
+    """Every requirements-style file at any depth: compile inputs (.in) and constraints too."""
+    found: dict[str, Path] = {}
+    for pattern in REQUIREMENT_PATTERNS:
+        found.update(_files(root, pattern))
+    return found
+
+
+def _header(path: Path) -> str | None:
+    try:
+        first = path.read_text(errors="ignore").split("\n", 1)[0]
+    except OSError:
+        return None
+    return first if "compile" in first.lower() else None
+
+
 def _req_lines(path: Path) -> list[str]:
     try:
         text = path.read_text(errors="ignore")
@@ -100,22 +119,30 @@ def source_changes(before: Path, work: Path) -> list[str]:
     """Changes that move where packages come from or what runs at install time. Each one
     fails the change unless the owner allows protected changes (19 Dec 2026)."""
     out: list[str] = []
-    old_py, new_py = _toml(before / "pyproject.toml"), _toml(work / "pyproject.toml")
-    for key in ("uv", "pdm", "poetry", "hatch", "setuptools"):
-        if _table(_table(old_py, "tool"), key) != _table(_table(new_py, "tool"), key):
-            out.append(f"pyproject.toml [tool.{key}] changed (package sources, indexes or build settings)")
-    if _table(old_py, "build-system") != _table(new_py, "build-system"):
-        out.append("pyproject.toml [build-system] changed (code that runs at install time)")
+    old_projects, new_projects = _files_ci(before, "pyproject.toml"), _files_ci(work, "pyproject.toml")
+    for rel in sorted(set(old_projects) | set(new_projects)):
+        # every pyproject.toml, at any depth: a nested package's build backend runs at install too
+        old_py = _toml(old_projects[rel]) if rel in old_projects else {}
+        new_py = _toml(new_projects[rel]) if rel in new_projects else {}
+        for key in ("uv", "pdm", "poetry", "hatch", "setuptools", "flit", "maturin"):
+            if _table(_table(old_py, "tool"), key) != _table(_table(new_py, "tool"), key):
+                out.append(f"{rel} [tool.{key}] changed (package sources, indexes or build settings)")
+        if _table(old_py, "build-system") != _table(new_py, "build-system"):
+            out.append(f"{rel} [build-system] changed (code that runs at install time)")
     old_specs = set(_pyproject_deps(before).values())
     for spec in sorted(set(_pyproject_deps(work).values()) - old_specs):
         if "@" in spec or "://" in spec:
             out.append(f"pyproject.toml dependency from a URL or path: {spec}")
-    old_req, new_req = _files(before, "requirements*.txt"), _files(work, "requirements*.txt")
+    old_req, new_req = requirement_files(before), requirement_files(work)
     for rel in sorted(new_req):
         old_lines = set(_req_lines(old_req[rel])) if rel in old_req else set()
         for line in _req_lines(new_req[rel]):
             if _is_source_line(line) and line not in old_lines:
                 out.append(f"{rel}: not a plain PyPI package: {line}")
+        old_head = _header(old_req[rel]) if rel in old_req else None
+        if old_head != _header(new_req[rel]):
+            # the regenerate header is a command the pipeline runs with network
+            out.append(f"{rel}: regenerate header {'added' if old_head is None else 'changed'}")
     for name in sorted(SOURCE_FILES):
         old_files, new_files = _files_ci(before, name), _files_ci(work, name)
         for rel in sorted(set(old_files) | set(new_files)):
@@ -203,7 +230,7 @@ def dependency_changes(before: Path, work: Path) -> list[str]:
         if old[name] != new[name]:
             lines.append(f"changed in pyproject.toml: {old[name]} -> {new[name]}")
     old_pins, new_pins = _pinned(before), _pinned(work)
-    new_sources = [ln for p in _files(work, "requirements*.txt").values() for ln in _req_lines(p) if _is_source_line(ln)]
+    new_sources = [ln for p in requirement_files(work).values() for ln in _req_lines(p) if _is_source_line(ln)]
     for name in sorted(new_pins.keys() - old_pins.keys()):
         lines.append(f"new pinned package: {name}=={new_pins[name]}")
     for name in sorted(old_pins.keys() - new_pins.keys()):

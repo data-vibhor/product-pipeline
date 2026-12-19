@@ -44,9 +44,50 @@ def regen_command(text: str, target: str) -> list[str] | None:
         return None
     if args[:3] != ["uv", "pip", "compile"] or not all(SAFE_ARG_RE.match(a) for a in args):
         return None
+    if not header_args_safe(args[3:]):
+        return None
     if "-o" not in args or args.index("-o") + 1 >= len(args) or args[args.index("-o") + 1] != target:
         return None
     return args
+
+
+# The header comes from the repo, and the command runs with network. Only these options
+# may appear: anything that names an index, a find-links folder or a path outside the
+# repo root would redirect where packages come from (attacker review 3, 20 Dec 2026).
+FLAG_ONLY = {"--universal", "--no-header", "--all-extras", "--generate-hashes", "--no-annotate",
+             "--strip-extras", "--no-strip-extras", "--no-emit-index-url", "--quiet", "-q"}
+FLAG_VALUE = {
+    "--python-version": re.compile(r"^3\.\d{1,2}$"),
+    "--extra": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"),
+    "--group": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"),
+    "--python-platform": re.compile(r"^[a-z0-9_-]+$"),
+    "-o": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.txt$"),
+    "--output-file": re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.txt$"),
+}
+INPUT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:toml|in|txt)$")
+
+
+def header_args_safe(args: list[str]) -> bool:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        name, eq, value = arg.partition("=")
+        if arg in FLAG_ONLY:
+            i += 1
+        elif name in FLAG_VALUE:
+            if not eq:
+                if i + 1 >= len(args):
+                    return False
+                value = args[i + 1]
+                i += 1
+            if not FLAG_VALUE[name].match(value):
+                return False
+            i += 1
+        elif not arg.startswith("-") and INPUT_FILE_RE.match(arg):
+            i += 1
+        else:
+            return False
+    return True
 
 
 def pinned_files(work: Path) -> list[str]:

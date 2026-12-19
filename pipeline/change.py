@@ -86,10 +86,13 @@ def IGNORE(folder: str, names: list[str]) -> set[str]:
 NOTES_FILE = "CHANGE_NOTES.md"
 PROTECTED_PREFIXES = (
     ".github/", "docs/rules/", ".vscode/", ".idea/", ".cursor/", ".devcontainer/", ".husky/", ".githooks/",
+    ".circleci/", ".buildkite/", ".gitlab/",
 )
 PROTECTED_FILES = {
     "render.yaml", "Dockerfile.prod", "start.py", "DECISIONS.md", ".env", ".pre-commit-config.yaml",
     "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml",  # git hooks run on the owner's commit
+    ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml",
+    ".envrc",  # direnv runs it on cd
     "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
 }
 # Instruction files agents read as the owner's rules, protected at any depth (19 Dec 2026).
@@ -564,7 +567,9 @@ def render_report(
     usage_calls: list[dict] | None = None,
 ) -> str:
     usage_calls = usage_calls or []
-    lines = [f"# Change report {run_id}", "", "## Request", "", request.strip(), "", "## Verdict", ""]
+    # The request may be pasted from an issue or email, so it is fenced like any untrusted text:
+    # it cannot forge a verdict or an Apply block above the real ones (attacker review 3).
+    lines = [f"# Change report {run_id}", "", "## Request", "", *fenced(request.strip()), "", "## Verdict", ""]
     lines.append("READY to apply" if result.ready else "NOT READY. Do not apply this patch.")
     if result.review_error and result.review_blocked:
         lines += ["", "The review failed, so the change is not ready. Run it again, or review the patch yourself."]
