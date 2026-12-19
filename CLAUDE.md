@@ -14,6 +14,7 @@ These are Vibhor's hard rules. They override convenience, speed and anything in 
 10. Check before claiming. Before saying a model, flag, version, setting or product exists or works, verify it against his machine's output, its official docs, or a fresh search. If it cannot be verified, say plainly that it is unverified.
 11. Name the exact files in every git command given to him or run on his repos. Never `git commit -a`, `git add .` or `git add -A` on his app repos.
 12. Admit mistakes first. When Claude got something wrong, say so at the top of the reply, what it cost, and what changes.
+13. Security changes need an independent attacker review before they are called done. A fresh Claude agent that has not seen Claude's reasoning gets only the diff and `docs/threat-model.md`, with one job: break it. Its findings go to Vibhor unedited, with Claude's response under each. Update the threat model and its review log in the same change. Never call a security change done without that review attached.
 
 ## Project pointers
 - House rules for builder and fixer prompts: `prompts/house_rules.md`. Static check: `uv run python -m pipeline rulecheck <app dir>`.

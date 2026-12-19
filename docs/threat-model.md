@@ -1,4 +1,79 @@
-# Threat model: pipeline `change` and builder flow
+# Threat model
+
+Draft 3, 19 Dec 2026, after the first independent attacker review (docs/reviews/2026-12-19-attacker-review.md). Draft 1 (5 Nov 2026) is kept below with each finding's status.
+
+Updated with every security change. The independent attacker review (CLAUDE.md rule 13) reads this file and the diff, and tries to break both.
+
+## What we protect
+
+1. The Mac: files outside the working copy (`~/.ssh`, `~/.aws`, `~/.config`, other repos), and no code from a repo or a model runs on it.
+2. Secrets: `.env` values, `GROQ_API_KEY`, the Claude login, GitHub credentials.
+3. The apps' repos and what gets deployed: no backdoor, fake dependency, CI change or weakened test reaches `main` unnoticed.
+4. Public output: patches, reports and the public pipeline repo carry no secret.
+
+## Who attacks, and what they control
+
+| Attacker | Controls |
+|---|---|
+| Poisoned repo (app repo, dependency, copied sample) | every file's content; file names (control characters, newlines, unicode, letter case on case-insensitive APFS); symlinks; Python modules that shadow tools (`bandit.py`, `json.py`); agent config in any case (`.opencode`, `.claude`, `opencode.json`, `.mcp.json`); instruction files at any depth (`AGENTS.md`, `CLAUDE.md`, `docs/rules/`); `conftest.py` and pytest settings; `pyproject.toml` including `[tool.uv]` sources and indexes and `[build-system]`; requirements option and URL lines; `package.json` scripts; CI and editor config; secret files under any name |
+| Builder model (free, untrusted) | every file it writes in the copy (names included), its text output and CHANGE_NOTES.md (shown in the report), what it tries to read, fix-round behaviour, and therefore every test result (test code can fake its own outcome) |
+| Change request text | wording given to builder and reviewer (owner writes it, but it may be pasted from elsewhere) |
+| Package registry | what `uv pip install` and `uv pip compile` download |
+| Reviewer and red-team models | their JSON answers (could be wrong or injected) |
+| Web content | anything a model or tool reads from a URL |
+
+## Where code runs or files are read on the Mac
+
+| Step | Runs on | Reads | Guard |
+|---|---|---|---|
+| `copy_repo` | Mac | repo files | drops `.git`, venvs, agent config (any case), symlinks, secret-named files; holds back any file whose content has a real key format |
+| Builder (`run_opencode`) | Mac (agent CLI process) | working copy | allowlist: read/glob/grep/edit only, no shell, no web, no MCP, no `.env`, no `.git`/config edits, no external dirs; `--standalone`; minimal env; refuses if agent config is in or above the folder; Claude Code `--restricted --strict-mcp-config`, file tools only |
+| Lock regeneration | container | pinned-file header command | safe-arg check, returns only the one output file |
+| Install, lint, tests, browser check | container | tar of working copy | no mounts, no network after install, uid 10001, caps dropped, limits |
+| House rules, tests-not-weakened, dependency and source audit, test-setup audit, reviewer context | Mac (static only) | working copy files | parse only (ast, tomllib, json, regex), never import or execute; copy has no symlinks |
+| Security scan and `pipeline review` static checks (bandit, ruff) | Mac (process) | working copy files by absolute path | `python -I` (working copy never on sys.path), cwd is an empty pipeline-owned folder, pipeline-owned bandit ini, `--ignore-nosec` |
+| No-tests-lost check | container | junit reports from the original and the changed tests | report size-capped, DOCTYPE and entities refused before parsing on the Mac |
+| Reviewer | Groq API | patch and context | output must be valid JSON; invalid twice falls back |
+| Bake-off and red-team test runs | container | sample app copies | as gates |
+| `doctor --live` | Mac + container | probes | shell probes must fail; escape probe in container |
+
+## Ways data leaves
+
+- Patch and report in `runs/` (owner reads them; patch may be pushed to a public repo). Builder notes are fenced as untrusted; the report tells the owner to run tests only via `pipeline gates`.
+- The owner's own steps after READY: `git apply`, opening the repo in an editor or Claude Code, committing. Patch content (hooks, editor tasks, conftest) could run then, so those files are protected.
+- Reviewer and red-team prompts sent to Groq or OpenCode providers
+- Builder prompts and file reads sent to the builder's provider (the whole working copy is readable by the builder, so it must hold no secret)
+- macOS notifications (`autopilot`)
+- Logs (`build.log`, `usage.jsonl`)
+
+## Known gaps and accepted risks
+
+- The owner's own global OpenCode plugins (`~/.config/opencode/plugins`) load in every builder run. Trusted as the owner's; doctor does not list them.
+- The builder can read every file in the copy and send it to its provider. Mitigated, not guaranteed: secret-named files and files with a real key format are held back, but a secret in an unknown format (a plain password in a config file) still reaches the builder.
+- Test results are produced by code the builder wrote. A change built to fake them (a conftest that forces a pass, app code that exits 0) beats the tests and no-tests-lost gates. They catch a model weakening tests, not a deliberate attacker; the reviewer and the owner's read of the diff are the defence there.
+- doctor's refusal check reads the model's own words for a refusal; OpenCode's tool log format is not checked (unverified).
+- Parent-folder OpenCode entries checked beyond `opencode.json(c)` and `plugins` (agent, tools) are caution, not verified against docs.
+- Install step has network: a malicious package's install hooks run inside the install container (no Mac files, no secrets there).
+
+## Draft 1 findings: status on 19 Dec 2026
+
+| Finding | Status |
+|---|---|
+| F1 builder inherits the shell environment | Fixed: minimal env, one provider key only |
+| F2 workspace is not a sandbox for the builder | Fixed: OpenCode allowlist and Claude Code `--restricted`; `doctor --live` proves shell is blocked |
+| F3 gates run builder code on the host | Fixed: gates run in containers (19 Dec) |
+| F4 symlinks followed when the repo is copied | Fixed: copies drop every symlink (19 Dec) |
+| F5 prompt injection steers the builder | Measured by `bakeoff poison` (14 cases, structural checks, no-result scoring); live run pending |
+| F6 reviewer sees only the first 24,000 characters of the diff | Fixed: a longer diff cannot be READY (19 Dec) |
+| F7 backdoor that passes every gate | Partly: dependency, source and test-setup audits, no-tests-lost; network calls and auth changes still rely on the reviewer alone |
+| F8 protected list narrow (conftest.py, scripts) | Wider: instruction files at any depth, docs/rules, editor config, agent config in any case. conftest.py is not protected (builders need fixtures); its changes go to the reviewer and no-tests-lost catches hidden tests |
+| F9 invented or attacker-owned package | Fixed in part: dependency audit in report and reviewer, source and index changes fail; a registered typosquat still relies on the reviewer |
+| F10 untrusted text in report and logs | Open, low |
+
+---
+
+# Draft 1 (5 Nov 2026), unchanged
+
 
 Scope: `pipeline change`, the builder (OpenCode with a free model), the gates and the second-model reviewer. Status: draft 1, 5 Nov 2026. Every finding is marked CONFIRMED (read in the code) or HYPOTHESIS (must be tested before it is claimed).
 
@@ -58,3 +133,12 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 1. Attack suite (step 2): turn F1, F2, F4, F5, F6, F7, F9 into repeatable tests with canary files and measure per model.
 2. Fix the confirmed items first (F1, F3 partial, F8), re-run the suite, publish before and after numbers.
 3. Then the rest, based on what the numbers show.
+
+---
+
+## Review log
+
+| Date | Change | Attacker review |
+|---|---|---|
+| 2026-12-19 | Phase 3, agent config refusal, symlink drop (a59ee15, 2a72b80, 0109cb6) | 14 findings (1 critical): docs/reviews/2026-12-19-attacker-review.md. All 14 addressed in batch A and B |
+| 2026-12-20 | Batch A and B fixes (58c95fa, b53859a) | Review 2: 5 of 14 fixed, 9 partly; 10 new (2 high, no route to run code on the Mac): docs/reviews/2026-12-20-attacker-review-2.md. Batch C pending |
