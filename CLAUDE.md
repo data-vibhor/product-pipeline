@@ -11,6 +11,9 @@ These are Vibhor's hard rules. They override convenience, speed and anything in 
 7. His Mac has `python3` and `uv`, no `python`. Use `uv run python -m pipeline ...`.
 8. Never ask him to paste secrets. Never delete files without approval. Do not touch the Mac's `.venv`.
 9. Evidence over opinion. Pipeline quality is judged by scored runs against `~/projects/credit-invoice-tracker/docs/rules/review-checklist.md`, not by impressions.
+10. Check before claiming. Before saying a model, flag, version, setting or product exists or works, verify it against his machine's output, its official docs, or a fresh search. If it cannot be verified, say plainly that it is unverified.
+11. Name the exact files in every git command given to him or run on his repos. Never `git commit -a`, `git add .` or `git add -A` on his app repos.
+12. Admit mistakes first. When Claude got something wrong, say so at the top of the reply, what it cost, and what changes.
 
 ## Project pointers
 - House rules for builder and fixer prompts: `prompts/house_rules.md`. Static check: `uv run python -m pipeline rulecheck <app dir>`.
