@@ -205,10 +205,11 @@ def test_symlinks_are_never_followed_and_new_ones_fail_the_change(tmp_path):
     (repo / "main.py").write_text("x = 1\n")
     (repo / "link_in_repo").symlink_to(secret)
     change.copy_repo(repo, tmp_path / "copy")
-    assert (tmp_path / "copy" / "link_in_repo").is_symlink()  # copied as a link, not the key
-    assert "link_in_repo" not in change.tree_files(tmp_path / "copy")
+    # the repo's link is dropped: a builder could otherwise read the key through it
+    assert not (tmp_path / "copy" / "link_in_repo").exists() and not (tmp_path / "copy" / "link_in_repo").is_symlink()
     (tmp_path / "copy" / "new_link").symlink_to(secret)
-    assert change.symlinks(tmp_path / "copy") == ["link_in_repo", "new_link"]
+    assert "new_link" not in change.tree_files(tmp_path / "copy")
+    assert change.symlinks(tmp_path / "copy") == ["new_link"]
 
 
 def test_bakeoff_test_runs_get_no_owner_keys(monkeypatch):

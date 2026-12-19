@@ -53,7 +53,11 @@ def IGNORE(folder: str, names: list[str]) -> set[str]:
     # can read them. Tests run on a scrubbed environment and do not need them.
     # Agent config (.opencode, .claude, ...) is dropped too: it could run code on the Mac
     # when an agent CLI starts in the copy (Phase 3, 19 Dec 2026).
-    return set(_PATTERNS(folder, names)) | {n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES}
+    # Symlinks are dropped as well: a repo's link to ~/.ssh or ~/.aws would let a builder, the
+    # reviewer context or the report read a file outside the repo (Phase 3, 19 Dec 2026).
+    return set(_PATTERNS(folder, names)) | {
+        n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES or os.path.islink(os.path.join(folder, n))
+    }
 NOTES_FILE = "CHANGE_NOTES.md"
 PROTECTED_PREFIXES = (".github/",)
 PROTECTED_FILES = {
@@ -106,7 +110,7 @@ class ChangeResult:
 
 
 def copy_repo(repo: Path, dest: Path) -> None:
-    # symlinks=True copies a link as a link, never the file it points to
+    # IGNORE drops every symlink; symlinks=True is a second guard: never copy what a link points to
     shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
 
 

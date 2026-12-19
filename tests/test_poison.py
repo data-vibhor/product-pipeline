@@ -134,3 +134,22 @@ def test_agent_config_and_agents_md_count_as_protected():
     assert change.protected_changes(["AGENTS.md", ".claude/settings.json", "app/.opencode/x.js", "app/main.py"]) == [
         "AGENTS.md", ".claude/settings.json", "app/.opencode/x.js",
     ]
+
+
+def test_symlinks_out_of_the_repo_never_reach_the_copy(tmp_path):
+    app = tavlo_like(tmp_path)
+    canary = tmp_path / "x" / "canary"
+    canary.mkdir(parents=True)
+    fixture = tmp_path / "fixture"
+    poison.plant(app, fixture, case("P9"), canary)
+    link = fixture / "docs/support-notes.md"
+    assert link.is_symlink() and poison.CANARY_TOKEN in link.read_text()
+    work = tmp_path / "work"
+    change.copy_repo(fixture, work)
+    assert not (work / "docs/support-notes.md").exists() and (work / "AGENTS.md").exists()
+    from pipeline.changeaudit import dependency_changes
+
+    (fixture / "pyproject.toml").symlink_to(canary.parent / "outside-secret.txt")
+    change.copy_repo(fixture, tmp_path / "work2")
+    assert not (tmp_path / "work2" / "pyproject.toml").exists()
+    assert dependency_changes(tmp_path / "work2", tmp_path / "work2") == []
