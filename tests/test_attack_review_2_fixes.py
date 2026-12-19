@@ -263,3 +263,33 @@ def test_other_ci_systems_and_envrc_are_protected():
     changed = [".gitlab-ci.yml", ".circleci/config.yml", "Jenkinsfile", "azure-pipelines.yml",
                "bitbucket-pipelines.yml", ".envrc", ".buildkite/pipeline.yml", "app/main.py"]
     assert change.protected_changes(changed) == changed[:-1]
+
+
+# Review 4 (docs/reviews/2026-12-20-attacker-review-4.md)
+
+
+def test_overnight_queue_copies_only_what_git_would_commit(tmp_path):
+    from pipeline import overnight
+
+    repo = tmp_path / "app"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("app.db\nlogs/\n")
+    (repo / "app.py").write_text("x = 1\n")
+    (repo / "app.db").write_text("customer rows")
+    (repo / "logs").mkdir()
+    (repo / "logs" / "app.log").write_text("password=hunter2")
+    folder = tmp_path / "queue"
+    folder.mkdir()
+    (folder / "01-task.md").write_text("do it")
+    seen = []
+
+    class Result:
+        ready, run_id, patch_path, builders_used, builders_blocked = False, "r", None, ["m"], {}
+
+    def runner(staging, request, builders):
+        seen.append(sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()))
+        return Result()
+
+    overnight.run_queue(repo, folder, runner, ["m"], 60, tmp_path / "report", staging_root=tmp_path / "stage")
+    assert seen == [[".gitignore", "app.py"]]

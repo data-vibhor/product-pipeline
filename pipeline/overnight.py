@@ -6,9 +6,7 @@ only: nothing here imports from other pipeline modules.
 """
 
 import json
-import os
 import shlex
-import shutil
 import subprocess  # nosec B404
 import tempfile
 import time
@@ -26,13 +24,6 @@ IGNORE_NAMES = (
     ".backup-before-*",
     "queue",
 )
-
-
-def _ignore(folder: str, names: list[str]) -> set[str]:
-    from pipeline.change import is_agent_config, is_secret_file
-
-    skip = {n for n in names if is_secret_file(n) or is_agent_config(n) or os.path.islink(os.path.join(folder, n))}
-    return set(shutil.ignore_patterns(*IGNORE_NAMES)(folder, names)) | skip
 
 
 def pending_tasks(folder: Path) -> list[Path]:
@@ -144,7 +135,11 @@ def run_queue(
     else:
         staging_root = Path(staging_root)
     staging = staging_root / "repo"
-    shutil.copytree(repo, staging, ignore=_ignore, symlinks=True)
+    # copy_repo, not copytree: in a git repo only the files git would commit, so gitignored
+    # data (databases, logs, uploads) never reaches a provider (attacker review 4)
+    from pipeline.change import copy_repo
+
+    copy_repo(Path(repo), staging)
     deadline = now() + max_wait_seconds
     report = QueueReport(items=[], patches=[])
 
