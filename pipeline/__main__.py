@@ -108,6 +108,8 @@ def main() -> None:
     us.add_argument("target", help="a usage.jsonl file or a run folder")
     ud = sub.add_parser("usage-days", help="model calls per day, across all runs and benchmark folders")
     ud.add_argument("folders", nargs="*", default=["runs", "bakeoff-results"])
+    gt = sub.add_parser("gates", help="run every change gate on a copy of an app, with no builder or model calls")
+    gt.add_argument("app")
     dr = sub.add_parser("doctor", help="check tools, model names, keys and the bench venv before a long run")
     dr.add_argument("--live", action="store_true", help="also send one tiny prompt to each model")
     a = sub.add_parser("approve", help="approve a stage output")
@@ -213,6 +215,18 @@ def main() -> None:
         if not target.exists():
             target = st.run_dir(args.target)
         print(usage.render_table(usage.load_calls(target)))
+    elif args.cmd == "gates":
+        from pathlib import Path
+
+        from pipeline.change import check_app_gates
+
+        gates = check_app_gates(Path(args.app).expanduser().resolve())
+        for g in gates:
+            print(f"  {'pass' if g.ok else 'FAIL'}: {g.name}")
+            if not g.ok and g.detail:
+                print("    " + g.detail[-1500:].replace("\n", "\n    "))
+        if not all(g.ok for g in gates):
+            raise SystemExit(1)
     elif args.cmd == "doctor":
         from pipeline.doctor import render, run_doctor
 

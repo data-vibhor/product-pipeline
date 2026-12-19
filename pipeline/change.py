@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pipeline import usage
+from pipeline.browsergate import browser_gate
 from pipeline.build import (
     Runner,
     default_workspace_root,
@@ -258,10 +259,29 @@ def run_gates(workspace: Path, venv: Path, run: GateRunner = subprocess_runner) 
     gates.append(Gate("lint", code == 0, out[-3000:] if code else ""))
     code, out = run([str(py), "-m", "pytest", "-q", "-p", "no:cacheprovider"], workspace, GATE_TIMEOUT)
     gates.append(Gate("tests", code == 0, out[-3000:] if code else ""))
+    if code == 0:
+        # Browser check (decided 19 Dec 2026): the app's own tools/browser_check.sh, as its CI
+        # runs it. Skipped when the tests fail, since the change is not ready anyway.
+        browser = browser_gate(workspace, venv, run)
+        if browser is not None:
+            gates.append(browser)
     findings = check_app(workspace)
     errors = [f for f in findings if f.severity == "error"]
     gates.append(Gate("house rules", not errors, summarize(findings) if errors else ""))
     return gates
+
+
+def check_app_gates(repo: Path, run: GateRunner = subprocess_runner) -> list[Gate]:
+    """Every gate on a fresh copy of the app, with no builder and no model calls.
+
+    The copy skips secret files, exactly as a change run's copy does.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="pipeline-gates-") as tmp:
+        work = Path(tmp) / "app"
+        copy_repo(repo, work)
+        return run_gates(work, Path(tmp) / "venv", run)
 
 
 def review_diff(

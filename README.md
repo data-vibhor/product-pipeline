@@ -83,6 +83,8 @@ Builders work on a copy of the repo that never holds `.env` or other secret file
 
 The `change` gates also run a security scan on what the change adds: added lines are checked for known key formats (OpenAI, Groq, Anthropic, AWS, GitHub, Slack, Google, Stripe, private keys, database URLs with a password) and, outside tests, passwords or secrets assigned a long literal; the changed Python files are scanned with bandit before and after, and a new medium or high finding fails the change. Values are never printed. If bandit cannot run, the gate fails.
 
+An app that has `tools/browser_check.sh` also gets a browser check gate: after the tests pass, the pipeline installs Playwright (pinned as the app pins it) and Chromium in the gate's clean environment and runs that script, as the app's CI does. If the browser cannot be installed, the gate fails. `uv run python -m pipeline gates <app>` runs every gate on a copy of an app, with no builder and no model calls.
+
 ## Known limits
 
 - The `change` gates have no browser check yet, so frontend changes still need a manual look.
