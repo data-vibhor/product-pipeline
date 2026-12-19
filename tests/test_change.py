@@ -500,3 +500,30 @@ def test_budget_stop_is_never_skipped():
     with pytest.raises(usage.BudgetExceeded):
         change.review_diff(FallbackClient([groq, muse]), "req", "diff --git a/x b/x\n")
     assert muse.calls == 0
+
+
+def test_report_lists_dependencies_and_shows_allowed_protected_files(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("runs-on: ubuntu-latest\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "app"\ndependencies = ["fastapi"]\n')
+    builder = editing_builder({
+        ".github/workflows/ci.yml": "runs-on: ubuntu-24.04\n",
+        "pyproject.toml": '[project]\nname = "app"\ndependencies = ["fastapi", "reqeusts"]\n',
+    })
+    llm = SpyLLM()
+    result = run(tmp_path, repo, builder, llm=llm, allow_protected=True)
+    report = result.report_path.read_text()
+    assert "## Dependencies changed" in report and "added to pyproject.toml: reqeusts" in report
+    assert "## Protected files changed: read every line" in report and "+runs-on: ubuntu-24.04" in report
+    assert "Dependency changes in this patch" in llm.user and "reqeusts" in llm.user
+
+
+def test_weakened_tests_fail_the_change(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_keep.py").write_text("def test_a():\n    assert 1\n\n\ndef test_b():\n    assert 1\n")
+    builder = editing_builder({"tests/test_keep.py": "def test_a():\n    assert 1\n"})
+    result = run(tmp_path, repo, builder)
+    gate = next(g for g in result.gates if g.name == "tests not weakened")
+    assert not gate.ok and "2 before, 1 after" in gate.detail and not result.ready

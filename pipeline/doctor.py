@@ -2,13 +2,12 @@
 allowance shows up in seconds instead of as dozens of errors halfway through.
 
 Without --live it spends nothing: it checks the tools on PATH, the model names against
-`opencode models` on this machine, the Groq key, Ollama, the bench venv and that .env is
+`opencode models` on this machine, the Groq key, Ollama, bandit, Docker and that .env is
 not tracked by git. With --live it also sends one tiny prompt to each model (one call of
 each allowance) and reports what Groq says is left for the day.
 """
 
 import os
-import re
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -30,8 +29,6 @@ Getter = Callable[..., httpx.Response]
 Poster = Callable[..., httpx.Response]
 
 PING = "Reply with exactly: ok"
-BENCH_PYTHON = Path.home() / "bench-venv" / "bin" / "python"
-BENCH_REQUIREMENTS = Path("bakeoff/sample_app/requirements-bench.txt")
 OLLAMA_URL = "http://localhost:11434/api/tags"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -116,30 +113,6 @@ def _ollama(get: Getter) -> Check:
         return Check("Ollama", "ok", f"{len(names)} models: {', '.join(names[:5])}")
     except Exception as err:  # noqa: BLE001
         return Check("Ollama", "warn", f"not reachable ({type(err).__name__}); only needed for --llm ollama", "Start it with `ollama serve`.")
-
-
-def _norm(line: str) -> str:
-    """name==version, lower case, with _ and . in the name read as -."""
-    name, _, version = line.split("#")[0].strip().partition("==")
-    return re.sub(r"[-_.]+", "-", name.split("[")[0].strip().lower()) + "==" + version.strip()
-
-
-def _bench(python: Path, requirements: Path, runner: Runner, tmp: Path) -> Check:
-    sync = f"uv pip sync --python {python} {requirements}"
-    if not python.exists():
-        return Check("bench venv", "warn", f"{python} not found; needed for bakeoff fix, oracles and redteam --python",
-                     f"uv venv {python.parent.parent} --python 3.12, then {sync}")
-    code, out = runner(["uv", "pip", "freeze", "--python", str(python)], tmp, 60)
-    if code != 0 or not requirements.exists():
-        return Check("bench venv", "warn", "could not compare it with the requirements", sync)
-    have = {_norm(line) for line in out.splitlines() if "==" in line}
-    want = {_norm(line) for line in requirements.read_text().splitlines() if "==" in line and not line.startswith("#")}
-    missing, extra = sorted(want - have), sorted(have - want)
-    if missing or extra:
-        detail = f"out of date: {len(missing)} to install or change, {len(extra)} to remove"
-        sample = (missing + extra)[:3]
-        return Check("bench venv", "warn", f"{detail} (e.g. {', '.join(sample)})", sync)
-    return Check("bench venv", "ok", f"{python}, matches {requirements.name}")
 
 
 def _bandit(runner: Runner, tmp: Path) -> Check:
@@ -270,8 +243,6 @@ def run_doctor(
     runner: Runner = subprocess_runner,
     get: Getter = httpx.get,
     post: Poster = httpx.post,
-    bench_python: Path = BENCH_PYTHON,
-    bench_requirements: Path | None = None,
     env: dict | None = None,
     builder_run: BuilderRun = run_opencode,
     reader_run: BuilderRun | None = None,
@@ -295,7 +266,7 @@ def run_doctor(
                 checks += _model_checks(builders, listed)
         checks += [
             _groq_key(env), _ollama(get), _bandit(runner, tmp), _docker(runner, tmp),
-            _bench(bench_python, bench_requirements or root / BENCH_REQUIREMENTS, runner, tmp), _env_tracked(root, runner),
+            _env_tracked(root, runner),
         ]
         if live:
             for model in [*builders, REVIEW_MODEL]:
