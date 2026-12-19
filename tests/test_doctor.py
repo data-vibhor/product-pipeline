@@ -263,3 +263,15 @@ def test_docker_down_and_open_sandbox_fail(tmp_path, monkeypatch):
     ))
     assert checks["docker (Colima)"].status == "fail" and "colima start" in checks["docker (Colima)"].fix
     assert checks["sandbox escape probe"].status == "fail" and "pypi.org" in checks["sandbox escape probe"].detail
+
+
+def test_live_doctor_uses_the_real_sandbox_probe_by_default(tmp_path, monkeypatch):
+    """The 19 Dec bug: a local name shadowed the probe, so only the default path broke."""
+    python, req = setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(doctor, "sandbox_escape_probe", lambda: (True, "probe ran"))
+    checks = by_name(doctor.run_doctor(
+        live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        builder_run=fake_builder(), reader_run=fake_builder(),
+    ))
+    assert checks["sandbox escape probe"].status == "ok" and checks["sandbox escape probe"].detail == "probe ran"

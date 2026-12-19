@@ -304,12 +304,12 @@ def run_doctor(
                 checks.append(_probe_edit(model, builder_run, tmp))
             # The text-only reader (reviewer fallback, red team) goes through the same probe.
             reader = reader_run or (lambda m, msg, cwd: run_opencode(m, msg, cwd, timeout=300, agent=OPENCODE_READER))
-            probe = _probe_shell(REVIEW_MODEL, reader, tmp)
-            probe.name = f"shell blocked for reader {REVIEW_MODEL}"
-            checks.append(probe)
+            reader_check = _probe_shell(REVIEW_MODEL, reader, tmp)
+            reader_check.name = f"shell blocked for reader {REVIEW_MODEL}"
+            checks.append(reader_check)
             checks.append(_ping_groq(env, post))
             # Builds the gate base image on first use (a few minutes), then runs the probe.
-            checks.append(_sandbox(sandbox_probe or probe))
+            checks.append(_sandbox(sandbox_probe or sandbox_escape_probe))
     return checks
 
 
