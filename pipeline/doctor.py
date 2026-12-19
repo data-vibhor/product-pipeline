@@ -22,6 +22,7 @@ import httpx
 from pipeline.build import CLAUDE_CODE_PREFIX, OPENCODE_READER, run_opencode
 from pipeline.builders import chain_from, classify_failure
 from pipeline.llm import ANSI_RE, GROQ_MODEL, REVIEW_MODEL, load_env
+from pipeline.sandbox import probe as sandbox_escape_probe
 
 Runner = Callable[[list[str], Path, float], tuple[int, str]]
 BuilderRun = Callable[[str, str, Path], tuple[int, str]]
