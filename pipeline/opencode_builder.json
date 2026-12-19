@@ -2,99 +2,99 @@
   "$schema": "https://opencode.ai/config.json",
   "permissions": [
     {
-      "action": "shell",
+      "action": "*",
       "resource": "*",
       "effect": "deny"
     },
     {
-      "action": "execute",
+      "action": "read",
       "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "glob",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "grep",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
       "effect": "deny"
     },
     {
-      "action": "webfetch",
-      "resource": "*",
+      "action": "read",
+      "resource": "*.env.*",
       "effect": "deny"
     },
     {
-      "action": "websearch",
-      "resource": "*",
+      "action": "read",
+      "resource": ".env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": ".env.*",
       "effect": "deny"
     },
     {
       "action": "external_directory",
       "resource": "*",
       "effect": "deny"
-    },
-    {
-      "action": "subagent",
-      "resource": "*",
-      "effect": "deny"
-    },
-    {
-      "action": "skill",
-      "resource": "*",
-      "effect": "deny"
-    },
-    {
-      "action": "generate_image",
-      "resource": "*",
-      "effect": "deny"
-    },
-    {
-      "action": "edit",
-      "resource": ".opencode/**",
-      "effect": "deny"
-    },
-    {
-      "action": "edit",
-      "resource": "opencode.json*",
-      "effect": "deny"
     }
   ],
   "agents": {
     "pipeline-builder": {
       "mode": "primary",
-      "description": "Pipeline builder: edits files in this folder only. No shell, no web, no outside files.",
+      "description": "Pipeline builder: read and edit files in this folder only. Every other tool is denied.",
       "permissions": [
         {
-          "action": "shell",
+          "action": "*",
           "resource": "*",
           "effect": "deny"
         },
         {
-          "action": "execute",
+          "action": "read",
           "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "edit",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "*.env",
           "effect": "deny"
         },
         {
-          "action": "webfetch",
-          "resource": "*",
+          "action": "read",
+          "resource": "*.env.*",
           "effect": "deny"
         },
         {
-          "action": "websearch",
-          "resource": "*",
+          "action": "read",
+          "resource": ".env",
           "effect": "deny"
         },
         {
-          "action": "external_directory",
-          "resource": "*",
-          "effect": "deny"
-        },
-        {
-          "action": "subagent",
-          "resource": "*",
-          "effect": "deny"
-        },
-        {
-          "action": "skill",
-          "resource": "*",
-          "effect": "deny"
-        },
-        {
-          "action": "generate_image",
-          "resource": "*",
+          "action": "read",
+          "resource": ".env.*",
           "effect": "deny"
         },
         {
@@ -105,6 +105,67 @@
         {
           "action": "edit",
           "resource": "opencode.json*",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".git/**",
+          "effect": "deny"
+        },
+        {
+          "action": "external_directory",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    },
+    "pipeline-reader": {
+      "mode": "primary",
+      "description": "Pipeline reader: text answers only. Read-only tools in this folder; every other tool is denied.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "read",
+          "resource": "*.env",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env.*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": ".env",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": ".env.*",
+          "effect": "deny"
+        },
+        {
+          "action": "external_directory",
+          "resource": "*",
           "effect": "deny"
         }
       ]

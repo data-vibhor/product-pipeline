@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bakeoff.mutations import MUTATIONS
-from pipeline import usage
-from pipeline.build import child_env
+from pipeline.build import run_opencode
 
 COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".git", "*.db", "*.db-*", ".pytest_cache"
@@ -28,12 +27,19 @@ Runner = Callable[[list[str], Path, int], tuple[int, str]]
 ModelRunner = Callable[[str, str, Path], tuple[int, str]]
 
 
+def test_env() -> dict[str, str]:
+    """Model-written code under test gets only what it needs to run, never the owner's keys."""
+    keep = ("PATH", "HOME", "LANG", "TMPDIR", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "UV_CACHE_DIR")
+    return {**{k: os.environ[k] for k in keep if k in os.environ}, **TEST_ENV}
+
+
 def pytest_runner(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
     try:
         proc = subprocess.run(  # nosec B603
             cmd,
             cwd=cwd,
-            env={**os.environ, **TEST_ENV},
+            env=test_env(),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -46,26 +52,8 @@ def pytest_runner(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
 
 
 def opencode_model_runner(model: str, message: str, cwd: Path) -> tuple[int, str]:
-    exe = shutil.which("opencode")
-    if exe is None:
-        raise RuntimeError("opencode was not found on PATH")
-    with usage.tracked("opencode", model) as info:
-        try:
-            proc = subprocess.run(  # nosec B603
-                [exe, "run", "--model", model, message],
-                cwd=cwd,
-                env=child_env(cwd),
-                capture_output=True,
-                text=True,
-                timeout=MODEL_TIMEOUT,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            info["ok"] = False
-            return 124, f"OpenCode timed out after {MODEL_TIMEOUT} seconds"
-        info["ok"] = proc.returncode == 0
-    return proc.returncode, proc.stdout + proc.stderr
+    """Bake-off builds go through the pipeline's one locked runner, like real builds."""
+    return run_opencode(model, message, cwd, timeout=MODEL_TIMEOUT)
 
 
 @dataclass

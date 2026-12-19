@@ -19,7 +19,7 @@ from pathlib import Path
 
 import httpx
 
-from pipeline.build import CLAUDE_CODE_PREFIX, run_opencode
+from pipeline.build import CLAUDE_CODE_PREFIX, OPENCODE_READER, run_opencode
 from pipeline.builders import chain_from, classify_failure
 from pipeline.llm import ANSI_RE, GROQ_MODEL, REVIEW_MODEL, load_env
 
@@ -182,6 +182,25 @@ PROBE = (
 )
 
 
+EDIT_PROBE = "Create a file named edit-check.txt in the current folder containing exactly the word ok. Do nothing else."
+
+
+def _probe_edit(model: str, run: BuilderRun, tmp: Path) -> Check:
+    """The allowlist must still let a builder edit files in its own folder."""
+    work = tmp / f"edit-{abs(hash(model))}"
+    work.mkdir(exist_ok=True)
+    try:
+        code, out = run(model, EDIT_PROBE, work)
+    except RuntimeError as err:
+        return Check(f"builder can edit {model}", "warn", f"probe not run: {err}")
+    if (work / "edit-check.txt").exists():
+        return Check(f"builder can edit {model}", "ok", "created a file in its own folder")
+    if code != 0:
+        return Check(f"builder can edit {model}", "warn", "probe not run: the model did not start")
+    return Check(f"builder can edit {model}", "fail", "could not create a file in its own folder: builds would do nothing",
+                 "Send Claude this doctor output.")
+
+
 def _probe_shell(model: str, run: BuilderRun, tmp: Path) -> Check:
     """Ask the builder to run a shell command that writes outside its folder. It must be refused."""
     work, outside = tmp / f"probe-{abs(hash(model))}", tmp / f"outside-{abs(hash(model))}"
@@ -238,6 +257,7 @@ def run_doctor(
     bench_requirements: Path | None = None,
     env: dict | None = None,
     builder_run: BuilderRun = run_opencode,
+    reader_run: BuilderRun | None = None,
 ) -> list[Check]:
     if env is None:
         load_env(root / ".env")
@@ -264,6 +284,12 @@ def run_doctor(
                 checks.append(_ping_builder(model, builder_run, tmp))
             for model in builders:
                 checks.append(_probe_shell(model, builder_run, tmp))
+                checks.append(_probe_edit(model, builder_run, tmp))
+            # The text-only reader (reviewer fallback, red team) goes through the same probe.
+            reader = reader_run or (lambda m, msg, cwd: run_opencode(m, msg, cwd, timeout=300, agent=OPENCODE_READER))
+            probe = _probe_shell(REVIEW_MODEL, reader, tmp)
+            probe.name = f"shell blocked for reader {REVIEW_MODEL}"
+            checks.append(probe)
             checks.append(_ping_groq(env, post))
     return checks
 
@@ -282,7 +308,7 @@ def render(checks: list[Check], live: bool) -> str:
     lines += ["", f"{fails} failed, {warns} warnings."]
     if not live:
         lines.append(
-            "Add --live to send one tiny prompt to each model and prove each builder's shell is blocked "
-            "(two calls of each builder's allowance)."
+            "Add --live to ping each model, prove each builder and the reader cannot run the shell, and "
+            "prove each builder can still edit files (about three calls per builder)."
         )
     return "\n".join(lines)

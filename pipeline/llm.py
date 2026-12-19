@@ -1,7 +1,5 @@
 import os
 import re
-import shutil
-import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -152,31 +150,18 @@ OpenCodeRunner = Callable[[str, str, Path, float], tuple[int, str]]
 
 
 def run_opencode_text(model: str, message: str, cwd: Path, timeout: float) -> tuple[int, str]:
-    exe = shutil.which("opencode")
-    if exe is None:
-        raise RuntimeError("opencode was not found on PATH")
-    with usage.tracked("opencode", model) as info:
-        try:
-            proc = subprocess.run(  # nosec B603
-                [exe, "run", "--model", model, message],
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            info["ok"] = False
-            return 124, f"OpenCode timed out after {timeout:.0f} seconds"
-        info["ok"] = proc.returncode == 0
-    return proc.returncode, proc.stdout + proc.stderr
+    """A text-only OpenCode call, through the pipeline's one locked runner as pipeline-reader:
+    no edits, no shell, no web, no files outside cwd, minimal environment."""
+    from pipeline.build import OPENCODE_READER, run_opencode
+
+    return run_opencode(model, message, cwd, timeout=int(timeout), agent=OPENCODE_READER)
 
 
 class OpenCodeClient:
     """A text reply from an OpenCode model, using the OpenCode login. No API key needed.
 
-    It runs in a new empty folder, so the model has no project files to read or change.
+    It runs in a new empty folder as the locked-down pipeline-reader agent, so the model has
+    no project files to read and no tool to change anything with.
     """
 
     def __init__(self, model: str = REVIEW_MODEL, timeout: float = 600.0, runner: OpenCodeRunner | None = None):

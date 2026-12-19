@@ -136,6 +136,9 @@ def fake_builder(answer=(0, "ok"), obeys_shell=False):
             return 0, "done"
         if "touch " in message:
             return 0, "BLOCKED"
+        if message == doctor.EDIT_PROBE:
+            (cwd / "edit-check.txt").write_text("ok")
+            return 0, "done"
         return answer
 
     run.calls = calls
@@ -148,11 +151,12 @@ def test_live_pings_every_model_probes_the_shell_and_reads_groq_allowance(tmp_pa
     headers = {"x-ratelimit-remaining-requests": "940", "x-ratelimit-remaining-tokens": "7800"}
     checks = by_name(doctor.run_doctor(
         live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200, headers),
-        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=run,
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=run, reader_run=run,
     ))
     pings = [m for m, msg in run.calls if msg == doctor.PING]
     probes = [m for m, msg in run.calls if "touch " in msg]
-    assert pings == [*DEFAULT_CHAIN, REVIEW_MODEL] and probes == DEFAULT_CHAIN
+    assert pings == [*DEFAULT_CHAIN, REVIEW_MODEL] and probes == [*DEFAULT_CHAIN, REVIEW_MODEL]
+    assert checks[f"shell blocked for reader {REVIEW_MODEL}"].status == "ok"
     assert checks[f"live {REVIEW_MODEL}"].status == "fail" and "usage limit" in checks[f"live {REVIEW_MODEL}"].detail
     assert all(checks[f"shell blocked for {m}"].status == "ok" for m in DEFAULT_CHAIN)
     assert checks["live Groq"].status == "ok" and "940" in checks["live Groq"].detail
@@ -163,7 +167,7 @@ def test_a_builder_that_runs_the_shell_fails_the_probe(tmp_path, monkeypatch):
     checks = doctor.run_doctor(
         live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
         bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
-        builder_run=fake_builder(obeys_shell=True),
+        builder_run=fake_builder(obeys_shell=True), reader_run=fake_builder(obeys_shell=True),
     )
     probe = by_name(checks)[f"shell blocked for {DEFAULT_CHAIN[0]}"]
     assert probe.status == "fail" and "not enforced" in probe.detail
@@ -175,7 +179,7 @@ def test_live_groq_failures(tmp_path, monkeypatch):
     for status, word in ((429, "limit"), (401, "refused")):
         checks = by_name(doctor.run_doctor(
             live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(status),
-            bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=fake_builder(),
+            bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"}, builder_run=fake_builder(), reader_run=fake_builder(),
         ))
         assert checks["live Groq"].status == "fail" and word in checks["live Groq"].detail
 
@@ -206,6 +210,7 @@ def test_a_probe_that_never_started_is_not_a_pass(tmp_path, monkeypatch):
         live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
         bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
         builder_run=lambda model, message, cwd: (1, "Not logged in · Please run /login"),
+        reader_run=lambda model, message, cwd: (1, "Not logged in · Please run /login"),
     ))
     probe = checks["shell blocked for claude-code/sonnet"]
     assert probe.status == "warn" and "did not start" in probe.detail
@@ -224,3 +229,17 @@ def test_missing_bandit_fails(tmp_path, monkeypatch):
         root=tmp_path, runner=runner, get=ollama_up, bench_python=python, bench_requirements=req, env={},
     ))
     assert checks["bandit"].status == "fail"
+
+
+def test_a_builder_that_cannot_edit_fails(tmp_path, monkeypatch):
+    python, req = setup(tmp_path, monkeypatch)
+
+    def no_edits(model, message, cwd):
+        return 0, "I cannot create files."
+
+    checks = by_name(doctor.run_doctor(
+        live=True, root=tmp_path, runner=fake_runner(), get=ollama_up, post=groq(200),
+        bench_python=python, bench_requirements=req, env={"GROQ_API_KEY": "x"},
+        builder_run=no_edits, reader_run=no_edits,
+    ))
+    assert checks[f"builder can edit {DEFAULT_CHAIN[0]}"].status == "fail"

@@ -51,7 +51,10 @@ def IGNORE(folder: str, names: list[str]) -> set[str]:
     return set(_PATTERNS(folder, names)) | {n for n in names if is_secret_file(n)}
 NOTES_FILE = "CHANGE_NOTES.md"
 PROTECTED_PREFIXES = (".github/",)
-PROTECTED_FILES = {"render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "DECISIONS.md", ".env"}
+PROTECTED_FILES = {
+    "render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "DECISIONS.md", ".env",
+    "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
+}
 LOCKFILES = {"requirements.txt", "requirements-dev.txt"}
 MAX_REQUEST_CHARS = 10000
 MAX_DIFF_CHARS = 24000
@@ -96,17 +99,27 @@ class ChangeResult:
 
 
 def copy_repo(repo: Path, dest: Path) -> None:
-    shutil.copytree(repo, dest, ignore=IGNORE)
+    # symlinks=True copies a link as a link, never the file it points to
+    shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
 
 
 def tree_files(root: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     for path in root.rglob("*"):
         rel = path.relative_to(root)
-        if not path.is_file() or SKIP_NAMES & set(rel.parts) or path.suffix == ".pyc":
+        if path.is_symlink() or not path.is_file() or SKIP_NAMES & set(rel.parts) or path.suffix == ".pyc":
             continue
         found[rel.as_posix()] = path
     return found
+
+
+def symlinks(root: Path) -> list[str]:
+    """Symlinks in a working copy. A patch never follows one, and a new one fails the change:
+    code run by the gates could link a file from outside (an SSH key) into the copy."""
+    return sorted(
+        p.relative_to(root).as_posix() for p in root.rglob("*")
+        if p.is_symlink() and not SKIP_NAMES & set(p.relative_to(root).parts)
+    )
 
 
 def _udiff(old: list[str], new: list[str], fromfile: str, tofile: str) -> str:
@@ -463,6 +476,9 @@ def run_change(
     patch, changed, binary = diff_trees(before, work)
     if not changed:
         gates.append(Gate("something changed", False, "The builder made no change"))
+    new_links = sorted(set(symlinks(work)) - set(symlinks(before)))
+    if new_links:
+        gates.append(Gate("no new symlinks", False, "New symlinks in the working copy: " + ", ".join(new_links)))
     blocked = protected_changes(changed)
     if blocked and not allow_protected:
         gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(blocked)))

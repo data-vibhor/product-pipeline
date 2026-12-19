@@ -39,9 +39,12 @@ class Ops(Protocol):
 def notify_mac(title: str, message: str) -> None:
     if sys.platform != "darwin":
         return
-    script = f'display notification "{message}" with title "{title}"'
+    # The text goes in as arguments, never into the script itself, so a quote in a run's
+    # output cannot turn into AppleScript (osascript can run shell commands).
     subprocess.run(  # nosec B603 B607
-        ["osascript", "-e", script], check=False, capture_output=True
+        ["osascript", "-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+         "-e", "end run", message, title],
+        check=False, capture_output=True,
     )
 
 

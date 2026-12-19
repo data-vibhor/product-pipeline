@@ -41,14 +41,17 @@ BUILDER_ENV_KEYS = (
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 )
 PROVIDER_KEYS = {"groq/": ("GROQ_API_KEY",)}
-# OpenCode `run` has no flag to deny tools. Each build runs with --standalone (its own
-# server, started with the stripped environment below, not the background service) as the
-# pipeline-builder agent, whose rules this file puts in the working folder for the run:
-# no shell or code execution, no web, no files outside the folder, no subagents, and no
-# edits to OpenCode config. OpenCode 2 format ("permissions", "shell"); the V1 format
-# ("permission", "bash") is ignored by OpenCode 2. `pipeline doctor --live` probes it.
+# OpenCode `run` has no flag to deny tools. Each call runs with --standalone (its own
+# server, started with the stripped environment below, not the background service) as a
+# pipeline agent whose rules this file puts in the working folder for the run. The rules
+# are an ALLOWLIST (decided 19 Dec 2026): every action denied, then read/glob/grep (and
+# edit, for the builder) allowed inside the folder. So shell, web, subagents, skills and
+# any MCP tool from the owner's own OpenCode config stay denied, including tools added
+# later. No .env reads, no edits to OpenCode config or .git. OpenCode 2 format; the V1
+# format is ignored by OpenCode 2. `pipeline doctor --live` probes it on the machine.
 OPENCODE_BUILDER_CONFIG = Path(__file__).resolve().parent / "opencode_builder.json"
 OPENCODE_AGENT = "pipeline-builder"
+OPENCODE_READER = "pipeline-reader"  # text-only calls: reviewer fallback, red team
 PROJECT_CONFIG = Path(".opencode") / "opencode.jsonc"
 CLAUDE_CODE_PREFIX = "claude-code/"
 # Claude Code (last-resort builder): --restricted removes the shell and other code-running
@@ -85,10 +88,11 @@ def builder_config(cwd: Path):
                 path.parent.rmdir()
 
 
-def claude_code_command(exe: str, model: str) -> list[str]:
+def claude_code_command(exe: str, model: str, read_only: bool = False) -> list[str]:
     return [
         exe, "-p", "--restricted",
-        "--tools", CLAUDE_CODE_TOOLS,
+        "--strict-mcp-config",  # no MCP servers from the owner's config, only --mcp-config (none)
+        "--tools", "Read,Glob,Grep" if read_only else CLAUDE_CODE_TOOLS,
         "--disallowedTools", CLAUDE_CODE_DENIED,
         "--permission-mode", "acceptEdits",
         "--permission-prompts", "none",
@@ -98,8 +102,15 @@ def claude_code_command(exe: str, model: str) -> list[str]:
     ]
 
 
-def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
-    """Run one builder model: OpenCode, or Claude Code for a claude-code/<model> id."""
+def run_opencode(model: str, message: str, cwd: Path, timeout: int = TIMEOUT_SECONDS,
+                 agent: str = OPENCODE_AGENT) -> tuple[int, str]:
+    """Run one model as a locked-down agent: OpenCode, or Claude Code for a claude-code/<model> id.
+
+    This is the ONLY place the pipeline starts an AI agent CLI (tests/test_builder_sandbox.py
+    fails if any other module does). Every call gets the minimal environment, the deny
+    rules and, for OpenCode, its own --standalone server. `agent` picks the rules:
+    pipeline-builder may edit files in cwd, pipeline-reader may not edit anything.
+    """
     claude = model.startswith(CLAUDE_CODE_PREFIX)
     tool = "claude" if claude else "opencode"
     exe = shutil.which(tool)
@@ -107,9 +118,9 @@ def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
         raise RuntimeError(f"{tool} was not found on PATH")
     # Claude Code reads the message from stdin, so no variadic flag can swallow it.
     if claude:
-        cmd = claude_code_command(exe, model)
+        cmd = claude_code_command(exe, model, read_only=agent == OPENCODE_READER)
     else:
-        cmd = [exe, "run", "--standalone", "--agent", OPENCODE_AGENT, "--model", model, message]
+        cmd = [exe, "run", "--standalone", "--agent", agent, "--model", model, message]
     with usage.tracked("claude-code" if claude else "opencode", model) as info, \
             (nullcontext() if claude else builder_config(cwd)):
         try:
@@ -119,14 +130,14 @@ def run_opencode(model: str, message: str, cwd: Path) -> tuple[int, str]:
                 env=child_env(cwd, model),
                 capture_output=True,
                 text=True,
-                timeout=TIMEOUT_SECONDS,
+                timeout=timeout,
                 input=message if claude else None,
                 stdin=None if claude else subprocess.DEVNULL,
                 check=False,
             )
         except subprocess.TimeoutExpired:
             info["ok"] = False
-            return 124, f"{tool} timed out after {TIMEOUT_SECONDS} seconds"
+            return 124, f"{tool} timed out after {timeout} seconds"
         info["ok"] = proc.returncode == 0
     return proc.returncode, proc.stdout + proc.stderr
 

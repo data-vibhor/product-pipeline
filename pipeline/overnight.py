@@ -140,7 +140,7 @@ def run_queue(
     else:
         staging_root = Path(staging_root)
     staging = staging_root / "repo"
-    shutil.copytree(repo, staging, ignore=_ignore)
+    shutil.copytree(repo, staging, ignore=_ignore, symlinks=True)
     deadline = now() + max_wait_seconds
     report = QueueReport(items=[], patches=[])
 
