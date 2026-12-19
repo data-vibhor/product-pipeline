@@ -113,6 +113,91 @@
           "effect": "deny"
         },
         {
+          "action": "edit",
+          "resource": ".claude/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".Claude/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".CLAUDE/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".OpenCode/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".OPENCODE/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".mcp.json",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".MCP.json",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "AGENTS.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "Agents.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "agents.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "CLAUDE.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "Claude.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "claude.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "CLAUDE.local.md",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "docs/rules/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".github/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": ".vscode/**",
+          "effect": "deny"
+        },
+        {
           "action": "external_directory",
           "resource": "*",
           "effect": "deny"

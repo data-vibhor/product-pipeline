@@ -70,22 +70,32 @@ AGENT_CONFIG_NAMES = frozenset({".opencode", "opencode.json", "opencode.jsonc", 
 PARENT_OPENCODE_ENTRIES = ("opencode.json", "opencode.jsonc", "plugins", "plugin", "agent", "agents", "tool", "tools")
 
 
+def _entries(folder: Path) -> list[Path]:
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def agent_config_in(cwd: Path) -> list[str]:
-    """Agent config an agent CLI would load if started in cwd: anywhere inside it, or above it."""
+    """Agent config an agent CLI would load if started in cwd: anywhere inside it, or above it.
+
+    Names are compared casefolded: macOS file names ignore case, so `.OpenCode` is `.opencode`.
+    """
     cwd = Path(cwd).resolve()
     found: list[str] = []
     for folder, dirs, files in os.walk(cwd):
         for name in sorted(dirs + files):
-            if name in AGENT_CONFIG_NAMES:
+            if name.casefold() in AGENT_CONFIG_NAMES:
                 found.append(str((Path(folder) / name).relative_to(cwd)))
-        dirs[:] = [d for d in dirs if d not in AGENT_CONFIG_NAMES]
+        dirs[:] = [d for d in dirs if d.casefold() not in AGENT_CONFIG_NAMES]
     for parent in cwd.parents:
-        for name in ("opencode.json", "opencode.jsonc"):
-            if (parent / name).exists():
-                found.append(str(parent / name))
-        for name in PARENT_OPENCODE_ENTRIES:
-            if (parent / ".opencode" / name).exists():
-                found.append(str(parent / ".opencode" / name))
+        for entry in _entries(parent):
+            name = entry.name.casefold()
+            if name in {"opencode.json", "opencode.jsonc"}:
+                found.append(str(entry))
+            elif name == ".opencode" and entry.is_dir():
+                found += [str(e) for e in _entries(entry) if e.name.casefold() in PARENT_OPENCODE_ENTRIES]
     return found
 
 

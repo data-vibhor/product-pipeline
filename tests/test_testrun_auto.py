@@ -37,7 +37,10 @@ def test_pip_hint_is_parsed():
 
 def test_module_names_are_mapped_to_packages():
     out = "ModuleNotFoundError: No module named 'jose'\nNo module named 'foo'\nNo module named 'app.main'"
-    assert missing_requirements(out) == ["python-jose[cryptography]", "foo"]
+    assert missing_requirements(out) == ["python-jose[cryptography]"]
+    from pipeline.testrun import unknown_requirements
+
+    assert unknown_requirements(out) == ["foo"]  # named by model-written output: reported, never installed
 
 
 def test_pip_flags_are_not_mistaken_for_packages():
@@ -72,8 +75,23 @@ def test_real_test_failures_are_not_retried(tmp_path):
 
 def test_stops_after_the_maximum_number_of_rounds(tmp_path):
     runs, run, base = make_run(tmp_path)
-    outputs = [(1, f"No module named 'pkg{n}'") for n in range(20)]
+    from pipeline.testrun import MODULE_TO_PACKAGE
+
+    # only known packages are installed automatically, so each round names a new known one
+    outputs = [(1, f"No module named '{m}'") for m in list(MODULE_TO_PACKAGE) * 3]
     runner = SeqRunner(outputs)
     ok, tail = run_tests(run.run_id, runner, runs)
     assert not ok
     assert len(runner.calls) == 2 * MAX_DEP_ROUNDS
+
+
+def test_unknown_packages_named_by_test_output_are_never_installed(tmp_path):
+    runs, run, base = make_run(tmp_path)
+    runner = SeqRunner([(1, "No module named 'evilpkg'\nrun pip install attacker-pkg")])
+    ok, tail = run_tests(run.run_id, runner, runs)
+    assert not ok and len(runner.calls) == 2
+    import json
+
+    result = json.loads((base / "test-result.json").read_text())
+    assert result["auto_added_requirements"] == []
+    assert set(result["named_but_not_installed"]) == {"evilpkg", "attacker-pkg"}

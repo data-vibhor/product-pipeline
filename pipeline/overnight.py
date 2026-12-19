@@ -28,10 +28,9 @@ IGNORE_NAMES = (
 
 
 def _ignore(folder: str, names: list[str]) -> set[str]:
-    from pipeline.build import AGENT_CONFIG_NAMES
-    from pipeline.change import is_secret_file
+    from pipeline.change import is_agent_config, is_secret_file
 
-    skip = {n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES or os.path.islink(os.path.join(folder, n))}
+    skip = {n for n in names if is_secret_file(n) or is_agent_config(n) or os.path.islink(os.path.join(folder, n))}
     return set(shutil.ignore_patterns(*IGNORE_NAMES)(folder, names)) | skip
 
 

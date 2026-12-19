@@ -90,7 +90,24 @@ def docker_runner(cmd: list[str], timeout: int) -> tuple[int, str]:
     return proc.returncode, proc.stdout + proc.stderr
 
 
+# Only these are installed automatically (19 Dec 2026). Test output is written by code the
+# model wrote, so a free-text "pip install X" or "No module named X" could name any package
+# and have it installed with network. Anything else is reported, not installed.
+AUTO_INSTALL = set(MODULE_TO_PACKAGE.values()) | {
+    "pydantic[email]", "httpx", "aiosqlite", "itsdangerous", "jinja2", "python-multipart", "email-validator",
+    "pytest-asyncio", "asyncpg", "psycopg2-binary", "sqlalchemy", "fastapi", "uvicorn", "requests",
+}
+
+
+def unknown_requirements(output: str) -> list[str]:
+    return [spec for spec in _requirements_named(output) if spec not in AUTO_INSTALL]
+
+
 def missing_requirements(output: str) -> list[str]:
+    return [spec for spec in _requirements_named(output) if spec in AUTO_INSTALL]
+
+
+def _requirements_named(output: str) -> list[str]:
     found: list[str] = []
     for match in PIP_HINT.finditer(output):
         spec = match.group(1)
@@ -160,6 +177,7 @@ def run_tests(
         "rounds": rounds,
         "harness_extras": HARNESS_EXTRAS,
         "auto_added_requirements": extras,
+        "named_but_not_installed": unknown_requirements(log),
         "test_env_keys": list(TEST_ENV),
     }
     (base / "test-result.json").write_text(json.dumps(result) + "\n")

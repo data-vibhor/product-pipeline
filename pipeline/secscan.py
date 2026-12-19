@@ -15,6 +15,7 @@ If bandit cannot run, the gate fails: a scan that did not run is not a pass.
 import json
 import re
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -36,25 +37,52 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
     (
         "hard-coded password or secret",  # GENERIC below
         re.compile(
-            r"""(?ix)\b[a-z0-9_]*(?:password|passwd|secret|api_?key|token)[a-z0-9_]*\s*[:=]\s*["']"""
+            r"""(?ix)\b[a-z0-9_]*(?:password|passwd|secret|api_?key|token)[a-z0-9_]*"""
+            r"""(?:\s*:\s*[\w\[\]., |]+?)?\s*[:=]\s*["']"""
             r"""(?!test|dummy|example|changeme|fake|placeholder|your[-_]|xxx|\*\*\*|<|\{|\$)[^"'\s]{12,}["']"""
         ),
     ),
 ]
 
 
+HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
 def _added_lines(patch: str) -> list[tuple[str, str]]:
-    """(file, line) for each line the patch adds."""
+    """(file, line) for each line the patch adds.
+
+    Read by hunk structure: a "+++" line is a file header only right after a "---" line
+    and outside a hunk, so an added line whose text starts with "++" is still scanned.
+    """
     out, current = [], ""
+    old_left = new_left = 0
+    prev = ""
     for line in patch.splitlines():
-        if line.startswith("+++ "):
-            current = line[4:].removeprefix("b/")
-        elif line.startswith("+") and not line.startswith("+++"):
+        if old_left <= 0 and new_left <= 0:
+            match = HUNK_RE.match(line)
+            if match:
+                old_left = int(match.group(1) or 1)
+                new_left = int(match.group(2) or 1)
+            elif line.startswith("+++ ") and prev.startswith("--- "):
+                current = line[4:].removeprefix("b/")
+            prev = line
+            continue
+        if line.startswith("+"):
             out.append((current, line[1:]))
+            new_left -= 1
+        elif line.startswith("-"):
+            old_left -= 1
+        elif line.startswith("\\"):
+            continue
+        else:
+            old_left -= 1
+            new_left -= 1
+        prev = line
     return out
 
 
 GENERIC = "hard-coded password or secret"
+NOSEC_RE = re.compile(r"#\s*nosec\b", re.IGNORECASE)
 
 
 def _is_test_file(file: str) -> bool:
@@ -73,16 +101,27 @@ def secret_findings(patch: str) -> list[str]:
             if pattern.search(line):
                 found.append(f"{file}: added line looks like a {kind} (value not shown)")
                 break
+        if file.endswith(".py") and NOSEC_RE.search(line):
+            found.append(f"{file}: added a '# nosec' comment, which hides findings from the scan")
     return list(dict.fromkeys(found))
 
 
 def _bandit(files: list[Path], cwd: Path, run: Runner) -> tuple[Counter, str]:
     """Counter of (file, test id) for medium and high findings, or an error message."""
-    existing = [str(f) for f in files if f.is_file()]
+    existing = [str(f.resolve()) for f in files if f.is_file()]
     if not existing:
         return Counter(), ""
-    cmd = [sys.executable, "-m", "bandit", "-q", "-f", "json", "--severity-level", "medium", *existing]
-    code, out = run(cmd, cwd, BANDIT_TIMEOUT)
+    # The working copy is attacker-controlled. `python -I` keeps its folder off sys.path (a
+    # planted bandit.py or json.py would run on the Mac otherwise), bandit starts in an empty
+    # folder the pipeline owns, reads only the pipeline's ini, and ignores "# nosec".
+    with tempfile.TemporaryDirectory(prefix="pipeline-bandit-") as empty:
+        ini = Path(empty) / "pipeline.bandit"
+        ini.write_text("[bandit]\n")
+        cmd = [
+            sys.executable, "-I", "-m", "bandit", "-q", "--ini", str(ini), "--ignore-nosec",
+            "-f", "json", "--severity-level", "medium", *existing,
+        ]
+        code, out = run(cmd, Path(empty), BANDIT_TIMEOUT)
     start = out.find("{")
     if code not in (0, 1) or start == -1:
         return Counter(), f"bandit did not run (exit {code}): {out.strip()[-300:]}"
@@ -90,7 +129,7 @@ def _bandit(files: list[Path], cwd: Path, run: Runner) -> tuple[Counter, str]:
         results = json.loads(out[start:]).get("results", [])
     except ValueError:
         return Counter(), "bandit output was not readable"
-    root = str(cwd).rstrip("/") + "/"
+    root = str(cwd.resolve()).rstrip("/") + "/"
     return Counter(
         (r["filename"].removeprefix(root).removeprefix("./"), r["test_id"], r["issue_text"]) for r in results
     ), ""

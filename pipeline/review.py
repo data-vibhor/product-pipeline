@@ -126,23 +126,33 @@ def verdict_for(issues: list[Issue]) -> str:
 
 def static_checks(workspace: Path) -> list[Issue]:
     folders = (workspace / "app", workspace / "migrations")
-    targets = [str(p) for p in folders if p.exists()]
+    targets = [str(p.resolve()) for p in folders if p.exists()]
     if not targets:
         return []
-    tools = (
-        ("ruff", ["ruff", "check", "--isolated", "--no-cache"]),
-        ("bandit", ["bandit", "-q", "-r"]),
-    )
+    import tempfile
+
     issues: list[Issue] = []
-    for name, args in tools:
-        proc = subprocess.run(  # nosec B603
-            [sys.executable, "-m", *args, *targets],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            stdin=subprocess.DEVNULL,
-            check=False,
+    # `python -I`, an empty working folder and the pipeline's own bandit ini: nothing in the
+    # workspace (a planted ruff.py, bandit.py or .bandit file) can run or change the checks.
+    with tempfile.TemporaryDirectory(prefix="pipeline-static-") as empty:
+        ini = Path(empty) / "pipeline.bandit"
+        ini.write_text("[bandit]\n")
+        tools = (
+            ("ruff", ["ruff", "check", "--isolated", "--no-cache"]),
+            ("bandit", ["bandit", "-q", "--ini", str(ini), "--ignore-nosec", "-r"]),
         )
+        results = []
+        for name, args in tools:
+            results.append((name, subprocess.run(  # nosec B603
+                [sys.executable, "-I", "-m", *args, *targets],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                cwd=empty,
+            )))
+    for name, proc in results:
         if proc.returncode == 0:
             continue
         output = proc.stdout + proc.stderr

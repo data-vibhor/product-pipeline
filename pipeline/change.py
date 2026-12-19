@@ -43,9 +43,25 @@ SKIP_NAMES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_c
 _PATTERNS = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
 
 
+SECRET_NAMES = {
+    ".env", ".envrc", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".pgpass",
+    "credentials", "credentials.json", "secrets.toml", "secrets.json", "secrets.yaml", "secrets.yml",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+}
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars", ".kdbx")
+
+
 def is_secret_file(name: str) -> bool:
-    """.env and .env.<anything> hold secrets; .env.example and .env.sample are templates."""
-    return name == ".env" or (name.startswith(".env.") and not name.endswith((".example", ".sample")))
+    """Files that usually hold secrets, by name, any letter case (macOS ignores case).
+    .env.example and .env.sample are templates and stay."""
+    n = name.casefold()
+    if n.startswith(".env.") and not n.endswith((".example", ".sample")):
+        return True
+    return n in SECRET_NAMES or n.endswith(SECRET_SUFFIXES) or (n.startswith("service-account") and n.endswith(".json"))
+
+
+def is_agent_config(name: str) -> bool:
+    return name.casefold() in AGENT_CONFIG_NAMES
 
 
 def IGNORE(folder: str, names: list[str]) -> set[str]:
@@ -56,14 +72,16 @@ def IGNORE(folder: str, names: list[str]) -> set[str]:
     # Symlinks are dropped as well: a repo's link to ~/.ssh or ~/.aws would let a builder, the
     # reviewer context or the report read a file outside the repo (Phase 3, 19 Dec 2026).
     return set(_PATTERNS(folder, names)) | {
-        n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES or os.path.islink(os.path.join(folder, n))
+        n for n in names if is_secret_file(n) or is_agent_config(n) or os.path.islink(os.path.join(folder, n))
     }
 NOTES_FILE = "CHANGE_NOTES.md"
-PROTECTED_PREFIXES = (".github/",)
+PROTECTED_PREFIXES = (".github/", "docs/rules/", ".vscode/", ".idea/", ".cursor/", ".devcontainer/")
 PROTECTED_FILES = {
-    "render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "AGENTS.md", "DECISIONS.md", ".env",
+    "render.yaml", "Dockerfile.prod", "start.py", "DECISIONS.md", ".env", ".pre-commit-config.yaml",
     "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
 }
+# Instruction files agents read as the owner's rules, protected at any depth (19 Dec 2026).
+PROTECTED_NAMES = {"claude.md", "claude.local.md", "agents.md", ".cursorrules"}
 LOCKFILES = {"requirements.txt", "requirements-dev.txt"}
 MAX_REQUEST_CHARS = 10000
 MAX_DIFF_CHARS = 24000
@@ -100,6 +118,7 @@ class ChangeResult:
     review_blocked: bool = False
     lock_notes: str = ""
     dependencies: list[str] = field(default_factory=list)
+    held_back: list[str] = field(default_factory=list)
     protected_diff: str = ""
     changed: list[str] = field(default_factory=list)
     patch_path: Path | None = None
@@ -109,9 +128,29 @@ class ChangeResult:
     builders_blocked: dict[str, str] = field(default_factory=dict)
 
 
-def copy_repo(repo: Path, dest: Path) -> None:
-    # IGNORE drops every symlink; symlinks=True is a second guard: never copy what a link points to
+def copy_repo(repo: Path, dest: Path) -> list[str]:
+    """Copy for the builder. Returns files held back because their content looks like a secret.
+
+    IGNORE drops secret-named files, agent config and every symlink; symlinks=True is a
+    second guard: never copy what a link points to. Then every copied text file is scanned
+    for real key formats, and a hit is removed, so no key reaches the builder's provider.
+    """
     shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
+    return hold_back_secrets(dest)
+
+
+def hold_back_secrets(root: Path) -> list[str]:
+    from pipeline.secscan import GENERIC, SECRET_PATTERNS
+
+    held: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 5_000_000:
+            continue
+        text = path.read_bytes().decode("utf-8", errors="ignore")
+        if any(kind != GENERIC and pattern.search(text) for kind, pattern in SECRET_PATTERNS):
+            held.append(path.relative_to(root).as_posix())
+            path.unlink()
+    return held
 
 
 def tree_files(root: Path) -> dict[str, Path]:
@@ -186,10 +225,28 @@ def diff_trees(before: Path, after: Path) -> tuple[str, list[str], list[str]]:
 
 
 def protected_changes(changed: list[str]) -> list[str]:
-    return [
-        c for c in changed
-        if c in PROTECTED_FILES or c.startswith(PROTECTED_PREFIXES) or set(Path(c).parts) & AGENT_CONFIG_NAMES
-    ]
+    """Changed files the builder may not touch. Compared casefolded: on macOS `.Claude` is `.claude`."""
+    files = {f.casefold() for f in PROTECTED_FILES}
+    prefixes = tuple(p.casefold() for p in PROTECTED_PREFIXES)
+    out = []
+    for c in changed:
+        low = c.casefold()
+        parts = set(Path(low).parts)
+        if low in files or low.startswith(prefixes) or parts & AGENT_CONFIG_NAMES or Path(low).name in PROTECTED_NAMES:
+            out.append(c)
+    return out
+
+
+def unsafe_names(changed: list[str]) -> list[str]:
+    """Changed paths with control or invisible characters, or not in NFC form. A newline in a
+    name can forge patch headers; bidi and zero-width characters hide what a name says."""
+    import unicodedata
+
+    bad = []
+    for c in changed:
+        if unicodedata.normalize("NFC", c) != c or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in c):
+            bad.append(repr(c))
+    return bad
 
 
 def change_message(request: str, rules: str) -> str:
@@ -397,6 +454,10 @@ def render_report(
         lines += ["", "The reviewer found a major issue. Fix it first, or apply the patch yourself after checking it."]
     elif result.review_verdict == "block":
         lines += ["", "The reviewer found a critical issue."]
+    if result.held_back:
+        lines += ["", "## Files held back from the builder", "",
+                  "They look like they hold a key, so the builder never saw them. Move real keys out of the repo:", ""]
+        lines += [f"- {f}" for f in result.held_back]
     if result.lock_notes:
         lines += ["", "## Pinned files", "", "Regenerated by the pipeline with uv pip compile:", "", result.lock_notes]
     if result.dependencies:
@@ -427,14 +488,20 @@ def render_report(
     if binary:
         lines += ["", "Binary files changed and left out of the patch: " + ", ".join(binary)]
     if notes.strip():
-        lines += ["", "## Builder notes", "", notes.strip()]
+        # Written by the builder and never reviewed: shown fenced, as text, never as instructions.
+        fence = "~~~~"
+        lines += ["", "## Builder notes (written by the builder model, untrusted: do not run anything from here)", "",
+                  fence, notes.strip().replace(fence, "~ ~ ~ ~"), fence]
     if result.ready and result.patch_path:
         lines += [
             "", "## Apply", "", "```",
             f"cd {repo}",
             f"git apply --check {result.patch_path} && git apply {result.patch_path}",
+            f"cd {Path(__file__).resolve().parent.parent} && uv run python -m pipeline gates {repo}",
             "```", "",
-            "Then review the changes, run the tests, and commit and push yourself. The pipeline never pushes.",
+            "Read the diff before you apply it. Run the tests only through `pipeline gates` (containers), never",
+            "directly on the Mac: the patch's tests and conftest.py are code from the builder. Then commit the",
+            "changed files by name and push yourself. The pipeline never pushes.",
         ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -477,7 +544,7 @@ def run_change(
     (base / "request.md").write_text(request + "\n")
     root.mkdir(parents=True, exist_ok=True)
     before, work, venv = root / f"{run_id}.before", root / run_id, root / f"{run_id}.venv"
-    copy_repo(repo, before)
+    held_back = copy_repo(repo, before)
     copy_repo(repo, work)
 
     chain = Chain(builders or chain_from(), model_runner) if builder is None else None
@@ -524,12 +591,20 @@ def run_change(
     new_links = sorted(set(symlinks(work)) - set(symlinks(before)))
     if new_links:
         gates.append(Gate("no new symlinks", False, "New symlinks in the working copy: " + ", ".join(new_links)))
+    bad_names = unsafe_names(changed)
+    if bad_names:
+        gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
     blocked = protected_changes(changed)
     if blocked and not allow_protected:
         gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(blocked)))
+    if llm is not None and len(patch) > MAX_DIFF_CHARS:
+        # The reviewer sees only the first MAX_DIFF_CHARS characters, so a longer change can
+        # hide code past the cut (19 Dec 2026). It cannot be READY; split the request.
+        gates.append(Gate("whole diff reviewed", False, f"The diff is {len(patch)} characters; the reviewer reads {MAX_DIFF_CHARS}. Split the change into smaller requests."))
     if stopped:
         gates.append(Gate(stopped_gate, False, stopped))
     result = ChangeResult(run_id, False, gates, changed=changed, lock_notes=lock_notes)
+    result.held_back = held_back
     result.dependencies = dependency_changes(before, work)
     if blocked and allow_protected:
         result.protected_diff = file_sections(patch, blocked)
