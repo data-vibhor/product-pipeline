@@ -115,3 +115,52 @@ def test_probe_reports_an_open_sandbox():
     assert sandbox.probe(FakeDocker({"python -c": (0, "SANDBOX-OK")}))[0]
     ok, detail = sandbox.probe(FakeDocker({"python -c": (0, "SANDBOX-OPEN network to pypi.org")}))
     assert not ok and "pypi.org" in detail
+
+
+def junit(cases):
+    import base64
+
+    body = "".join(
+        f'<testcase classname="tests.test_a" name="{n}">' + ("<skipped/>" if o == "skipped" else "") + "</testcase>"
+        for n, o in cases.items()
+    )
+    xml = f'<?xml version="1.0"?><testsuites><testsuite>{body}</testsuite></testsuites>'
+    return f"{sandbox.JUNIT_BEGIN}\n{base64.b64encode(xml.encode()).decode()}\n{sandbox.JUNIT_END}\n"
+
+
+def test_junit_parsing_refuses_entities_and_reads_outcomes():
+    assert sandbox.parse_junit(junit({"t1": "passed", "t2": "skipped"})) == {
+        "tests.test_a::t1": "passed", "tests.test_a::t2": "skipped",
+    }
+    import base64
+
+    bomb = b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'
+    out = f"{sandbox.JUNIT_BEGIN}\n{base64.b64encode(bomb).decode()}\n{sandbox.JUNIT_END}"
+    assert sandbox.parse_junit(out) is None
+    assert sandbox.parse_junit("no report") is None
+
+
+def test_tests_that_vanish_or_become_skipped_fail_no_tests_lost(tmp_path):
+    work = app(tmp_path)
+    before = tmp_path / "before"
+    before.mkdir()
+    (before / "x.py").write_text("x = 1\n")
+    after_report = junit({"t1": "passed", "t2": "skipped", "t4": "passed"})
+    before_report = junit({"t1": "passed", "t2": "passed", "t3": "failed", "t5": "skipped"})
+    docker = FakeDocker({"find /work -mindepth 1 -delete": (0, before_report), "--junitxml": (0, after_report)})
+    gates = sandbox.sandbox_gates(work, docker, before=before)
+    lost = next(g for g in gates if g.name == "no tests lost")
+    assert not lost.ok
+    assert "tests.test_a::t2: now skipped" in lost.detail and "tests.test_a::t3: no longer collected" in lost.detail
+    assert "t5" not in lost.detail and "t1" not in lost.detail
+    before_run = next(c for c in docker.calls if "find /work -mindepth 1 -delete" in " ".join(c[0]))
+    assert "--network" in before_run[0] and before_run[1]  # no network, original app sent as tar
+    docker2 = FakeDocker({"--junitxml": (0, after_report)})
+    sandbox.sandbox_gates(work, docker2, before=before)
+    assert not any("find /work" in " ".join(c[0]) for c in docker2.calls)  # original run cached per change
+
+
+def test_missing_report_fails_closed(tmp_path):
+    work = app(tmp_path)
+    gates = sandbox.sandbox_gates(work, FakeDocker(), before=tmp_path)
+    assert any(g.name == "no tests lost" and not g.ok for g in gates)

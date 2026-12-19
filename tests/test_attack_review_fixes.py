@@ -119,7 +119,7 @@ class PassLLM:
 
 
 def _run(tmp_path, monkeypatch, builder, **kw):
-    monkeypatch.setattr(change, "run_gates", lambda workspace, venv, run=None: [Gate("tests", True)])
+    monkeypatch.setattr(change, "run_gates", lambda workspace, venv, run=None, before=None: [Gate("tests", True)])
     return run_change(_repo(tmp_path), "do it", builder=builder, runs_dir=tmp_path / "runs",
                       workspace_root=tmp_path / "ws", **kw)
 

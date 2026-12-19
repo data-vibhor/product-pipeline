@@ -46,7 +46,7 @@ def run(tmp_path, repo, builder, gates=None, **kw):
     seen = gates if gates is not None else [GOOD_GATES]
     calls = iter(seen)
 
-    def fake_gates(workspace, venv, runner=None):
+    def fake_gates(workspace, venv, runner=None, before=None):
         return next(calls, seen[-1])
 
     original = change.run_gates

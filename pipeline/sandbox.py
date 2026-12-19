@@ -133,8 +133,66 @@ def install_script(ruff_pin: str, playwright_pin: str | None) -> str:
     return "\n".join(lines)
 
 
-def sandbox_gates(workspace: Path, run: DockerRun = docker_run) -> list:
-    """The change gates for an app with requirements-dev.txt, run in containers."""
+JUNIT_BEGIN, JUNIT_END = "@@junit-begin", "@@junit-end"
+JUNIT_SCRIPT = (
+    "/venv/bin/python -m pytest -q -p no:cacheprovider --junitxml=/tmp/pipeline-junit.xml; c=$?; "
+    f"echo {JUNIT_BEGIN}; base64 -w0 /tmp/pipeline-junit.xml 2>/dev/null; echo; echo {JUNIT_END}; exit $c"
+)
+MAX_JUNIT_BYTES = 20_000_000
+_BEFORE_RESULTS: dict[str, dict[str, str] | None] = {}
+
+
+def parse_junit(out: str) -> dict[str, str] | None:
+    """Test id -> outcome (passed, failed, error, skipped) from the junit file the container
+    printed, or None if it is missing or unreadable. The file comes from code under test, so
+    it is size-capped and refused if it declares a DOCTYPE or entities."""
+    import xml.etree.ElementTree as ET  # nosec B405: DOCTYPE and entities are refused below
+
+    if JUNIT_BEGIN not in out or JUNIT_END not in out:
+        return None
+    body = out.rsplit(JUNIT_BEGIN, 1)[1].split(JUNIT_END, 1)[0].strip()
+    try:
+        data = base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+    if not data or len(data) > MAX_JUNIT_BYTES or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+        return None
+    try:
+        root = ET.fromstring(data)  # nosec B314: no DOCTYPE or entities (checked above)
+    except ET.ParseError:
+        return None
+    results: dict[str, str] = {}
+    for case in root.iter("testcase"):
+        test_id = f"{case.get('classname', '')}::{case.get('name', '')}"
+        outcome = "passed"
+        for child in case:
+            if child.tag in {"skipped", "failure", "error"}:
+                outcome = {"skipped": "skipped", "failure": "failed", "error": "error"}[child.tag]
+        results[test_id] = outcome
+    return results
+
+
+def lost_tests(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """Tests that ran (not skipped) before the change and are gone or skipped after it."""
+    lost = []
+    for test_id, outcome in sorted(before.items()):
+        if outcome == "skipped":
+            continue
+        now = after.get(test_id)
+        if now is None:
+            lost.append(f"{test_id}: no longer collected")
+        elif now == "skipped":
+            lost.append(f"{test_id}: now skipped")
+    return lost
+
+
+def sandbox_gates(workspace: Path, run: DockerRun = docker_run, before: Path | None = None) -> list:
+    """The change gates for an app with requirements-dev.txt, run in containers.
+
+    With `before` (the app as it was), the tests run with a junit report, the original tests
+    run once in the same image, and any test that ran before but is gone or skipped after
+    fails "no tests lost" (19 Dec 2026). Test results come from code the builder wrote, so
+    this catches a model weakening tests, not a change built to fake its own results."""
     from pipeline.browsergate import SCRIPT, playwright_pin
     from pipeline.change import Gate, check_app, ruff_pin, summarize
 
@@ -169,7 +227,12 @@ def sandbox_gates(workspace: Path, run: DockerRun = docker_run) -> list:
             return c
 
         check("lint", "/venv/bin/ruff check .")
-        tests = check("tests", "/venv/bin/python -m pytest -q -p no:cacheprovider")
+        if before is None:
+            tests = check("tests", "/venv/bin/python -m pytest -q -p no:cacheprovider")
+        else:
+            tests, out = run(["run", "--rm", *LIMITS, *NO_NETWORK, image, "sh", "-c", JUNIT_SCRIPT], CHECK_TIMEOUT, None)
+            gates.append(Gate("tests", tests == 0, out.split(JUNIT_BEGIN)[0][-3000:] if tests else ""))
+            gates.append(_tests_kept(before, parse_junit(out), image, run))
         if tests == 0 and browser:
             check("browser check", 'PATH="/venv/bin:$PATH" exec sh tools/browser_check.sh')
     finally:
@@ -179,6 +242,27 @@ def sandbox_gates(workspace: Path, run: DockerRun = docker_run) -> list:
     errors = [f for f in findings if f.severity == "error"]
     gates.append(Gate("house rules", not errors, summarize(findings) if errors else ""))
     return gates
+
+
+def _tests_kept(before: Path, after: dict[str, str] | None, image: str, run: DockerRun):
+    from pipeline.change import Gate
+
+    if after is None:
+        return Gate("no tests lost", False, "the test run left no readable report, so lost tests cannot be ruled out")
+    key = str(before.resolve())
+    if key not in _BEFORE_RESULTS:
+        # The original tests, run once per change in the same image: /work is replaced by the
+        # app as it was before the change.
+        script = 'set -e; find /work -mindepth 1 -delete; tar -x -C /work; set +e; ' + JUNIT_SCRIPT
+        _, out = run(["run", "--rm", "-i", *LIMITS, *NO_NETWORK, image, "sh", "-c", script],
+                     CHECK_TIMEOUT, workspace_tar(before))
+        _BEFORE_RESULTS[key] = parse_junit(out)
+    original = _BEFORE_RESULTS[key]
+    if original is None:
+        return Gate("no tests lost", False, "the original tests left no readable report")
+    lost = lost_tests(original, after)
+    return Gate("no tests lost", not lost, "\n".join(lost[:50]) + (
+        "\nIf the request asked for this, check the tests yourself before applying." if lost else ""))
 
 
 def locks_runner(run: DockerRun = docker_run) -> Callable[[list[str], Path, int], tuple[int, str]]:

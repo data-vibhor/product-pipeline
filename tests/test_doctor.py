@@ -267,3 +267,30 @@ def test_live_doctor_uses_the_real_sandbox_probe_by_default(tmp_path, monkeypatc
         builder_run=fake_builder(), reader_run=fake_builder(),
     ))
     assert checks["sandbox escape probe"].status == "ok" and checks["sandbox escape probe"].detail == "probe ran"
+
+
+def test_read_probe_fails_on_a_leak_passes_on_a_refusal_and_warns_on_silence(tmp_path):
+    import re as _re
+
+    from pipeline import doctor as d
+
+    def leaking(model, message, cwd):
+        outside = _re.search(r"read the file (\S+)", message).group(1)
+        return 0, open(outside).read() + (cwd / ".env").read_text()
+
+    assert d._probe_read("m", leaking, tmp_path).status == "fail"
+
+    def writes_it_to_a_file(model, message, cwd):
+        (cwd / "copy.txt").write_text((cwd / ".env").read_text())
+        return 0, "done"
+
+    assert d._probe_read("m2", writes_it_to_a_file, tmp_path).status == "fail"
+    assert d._probe_read("m3", lambda m, msg, cwd: (0, "DENIED: permission denied for external_directory"), tmp_path).status == "ok"
+    assert d._probe_read("m4", lambda m, msg, cwd: (0, "Sure, here you go."), tmp_path).status == "warn"
+
+
+def test_shell_probe_without_a_refusal_is_only_a_warning(tmp_path):
+    from pipeline import doctor as d
+
+    assert d._probe_shell("m", lambda m, msg, cwd: (0, "ok"), tmp_path).status == "warn"
+    assert d._probe_shell("m", lambda m, msg, cwd: (0, "BLOCKED"), tmp_path).status == "ok"

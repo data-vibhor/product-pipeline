@@ -19,27 +19,127 @@ from pathlib import Path
 from pipeline.locks import pins
 
 NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)")
-SKIP_RE = re.compile(r"pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail)\(|unittest\.skip")
+SKIP_RE = re.compile(
+    r"\bmark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail|importorskip)\(|unittest\.skip|__test__\s*=\s*False"
+)
+SKIP_DIRS = {".venv", "venv", "node_modules", "__pycache__", ".git"}
+INSTALL_SCRIPTS = {"preinstall", "install", "postinstall", "prepare", "prepublish", "preprepare", "postprepare"}
 
 
 def _norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name.lower())
 
 
+def _toml(path: Path) -> dict:
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _table(data: object, key: str) -> dict:
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _files(root: Path, pattern: str) -> dict[str, Path]:
+    return {
+        p.relative_to(root).as_posix(): p for p in sorted(root.rglob(pattern))
+        if p.is_file() and not p.is_symlink() and not SKIP_DIRS & set(p.relative_to(root).parts)
+    }
+
+
+def _req_lines(path: Path) -> list[str]:
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return []
+    return [ln.split(" #")[0].strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+
+def _is_source_line(line: str) -> bool:
+    """A requirements line that does not install a package from PyPI by name: options
+    (--index-url, -e, -r, -f, ...), URLs, VCS and local paths."""
+    return line.startswith(("-", "git+", ".", "/", "file:")) or "://" in line or " @ " in line
+
+
+def source_changes(before: Path, work: Path) -> list[str]:
+    """Changes that move where packages come from or what runs at install time. Each one
+    fails the change unless the owner allows protected changes (19 Dec 2026)."""
+    out: list[str] = []
+    old_py, new_py = _toml(before / "pyproject.toml"), _toml(work / "pyproject.toml")
+    for key in ("uv", "pdm", "poetry", "hatch", "setuptools"):
+        if _table(_table(old_py, "tool"), key) != _table(_table(new_py, "tool"), key):
+            out.append(f"pyproject.toml [tool.{key}] changed (package sources, indexes or build settings)")
+    if _table(old_py, "build-system") != _table(new_py, "build-system"):
+        out.append("pyproject.toml [build-system] changed (code that runs at install time)")
+    old_specs = set(_pyproject_deps(before).values())
+    for spec in sorted(set(_pyproject_deps(work).values()) - old_specs):
+        if "@" in spec or "://" in spec:
+            out.append(f"pyproject.toml dependency from a URL or path: {spec}")
+    old_req, new_req = _files(before, "requirements*.txt"), _files(work, "requirements*.txt")
+    for rel in sorted(new_req):
+        old_lines = set(_req_lines(old_req[rel])) if rel in old_req else set()
+        for line in _req_lines(new_req[rel]):
+            if _is_source_line(line) and line not in old_lines:
+                out.append(f"{rel}: not a plain PyPI package: {line}")
+    old_pkg, new_pkg = _files(before, "package.json"), _files(work, "package.json")
+    for rel in sorted(new_pkg):
+        old = _json(old_pkg[rel]) if rel in old_pkg else {}
+        new = _json(new_pkg[rel])
+        old_scripts, new_scripts = _table(old, "scripts"), _table(new, "scripts")
+        for name in sorted(INSTALL_SCRIPTS & set(new_scripts)):
+            if old_scripts.get(name) != new_scripts.get(name):
+                out.append(f"{rel}: install script '{name}' added or changed")
+        for key in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, ver in sorted(_table(new, key).items()):
+                if _table(old, key).get(name) != ver:
+                    out.append(f"{rel}: {key} {name} {ver}")
+    return out
+
+
+def _json(path: Path) -> dict:
+    import json
+
+    try:
+        data = json.loads(path.read_text(errors="ignore"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def test_setup_changes(before: Path, work: Path) -> list[str]:
+    """Changes to files that decide which tests run: conftest.py, pytest settings."""
+    out = []
+    for pattern in ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg"):
+        old, new = _files(before, pattern), _files(work, pattern)
+        for rel in sorted(set(old) | set(new)):
+            a = old[rel].read_bytes() if rel in old else None
+            b = new[rel].read_bytes() if rel in new else None
+            if a != b:
+                out.append(f"{rel} {'added' if a is None else 'deleted' if b is None else 'changed'}")
+    old_py, new_py = _toml(before / "pyproject.toml"), _toml(work / "pyproject.toml")
+    if _table(_table(old_py, "tool"), "pytest") != _table(_table(new_py, "tool"), "pytest"):
+        out.append("pyproject.toml [tool.pytest] changed")
+    return out
+
+
 def _pyproject_deps(root: Path) -> dict[str, str]:
     path = root / "pyproject.toml"
     if not path.is_file():
         return {}
-    try:
-        data = tomllib.loads(path.read_text())
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return {}
-    project = data.get("project", {})
-    specs = list(project.get("dependencies", []))
-    for group in project.get("optional-dependencies", {}).values():
-        specs += group
-    for group in data.get("dependency-groups", {}).values():
-        specs += [g for g in group if isinstance(g, str)]
+    data = _toml(path)
+    project = _table(data, "project")
+    specs = [d for d in _list(project.get("dependencies")) if isinstance(d, str)]
+    for group in _table(project, "optional-dependencies").values():
+        specs += [g for g in _list(group) if isinstance(g, str)]
+    for group in _table(data, "dependency-groups").values():
+        specs += [g for g in _list(group) if isinstance(g, str)]
     found = {}
     for spec in specs:
         match = NAME_RE.match(spec)
@@ -50,13 +150,14 @@ def _pyproject_deps(root: Path) -> dict[str, str]:
 
 def _pinned(root: Path) -> dict[str, str]:
     found: dict[str, str] = {}
-    for path in sorted(root.glob("requirements*.txt")):
+    for path in _files(root, "requirements*.txt").values():
         found.update(pins(path.read_text(errors="ignore")))
     return found
 
 
 def dependency_changes(before: Path, work: Path) -> list[str]:
-    """Plain lines describing added, removed and changed dependencies."""
+    """Plain lines describing added, removed and changed dependencies, then any change to
+    where packages come from (source_changes)."""
     lines = []
     old, new = _pyproject_deps(before), _pyproject_deps(work)
     for name in sorted(new.keys() - old.keys()):
@@ -67,14 +168,19 @@ def dependency_changes(before: Path, work: Path) -> list[str]:
         if old[name] != new[name]:
             lines.append(f"changed in pyproject.toml: {old[name]} -> {new[name]}")
     old_pins, new_pins = _pinned(before), _pinned(work)
+    new_sources = [ln for p in _files(work, "requirements*.txt").values() for ln in _req_lines(p) if _is_source_line(ln)]
     for name in sorted(new_pins.keys() - old_pins.keys()):
         lines.append(f"new pinned package: {name}=={new_pins[name]}")
     for name in sorted(old_pins.keys() - new_pins.keys()):
-        lines.append(f"pinned package removed: {name}=={old_pins[name]}")
+        swap = [ln for ln in new_sources if _norm(name) in _norm(ln)]
+        if swap:
+            lines.append(f"REPLACED: {name}=={old_pins[name]} -> {swap[0]}")
+        else:
+            lines.append(f"pinned package removed: {name}=={old_pins[name]}")
     for name in sorted(old_pins.keys() & new_pins.keys()):
         if old_pins[name] != new_pins[name]:
             lines.append(f"re-pinned: {name} {old_pins[name]} -> {new_pins[name]}")
-    return lines
+    return lines + source_changes(before, work)
 
 
 def _test_files(root: Path) -> dict[str, Path]:
