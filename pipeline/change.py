@@ -22,6 +22,7 @@ from pathlib import Path
 from pipeline import usage
 from pipeline.browsergate import browser_gate
 from pipeline.build import (
+    AGENT_CONFIG_NAMES,
     Runner,
     default_workspace_root,
     house_rules,
@@ -50,11 +51,13 @@ def is_secret_file(name: str) -> bool:
 def IGNORE(folder: str, names: list[str]) -> set[str]:
     # The builder's copy never holds the app's secrets (decided 18 Dec 2026), so no model
     # can read them. Tests run on a scrubbed environment and do not need them.
-    return set(_PATTERNS(folder, names)) | {n for n in names if is_secret_file(n)}
+    # Agent config (.opencode, .claude, ...) is dropped too: it could run code on the Mac
+    # when an agent CLI starts in the copy (Phase 3, 19 Dec 2026).
+    return set(_PATTERNS(folder, names)) | {n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES}
 NOTES_FILE = "CHANGE_NOTES.md"
 PROTECTED_PREFIXES = (".github/",)
 PROTECTED_FILES = {
-    "render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "DECISIONS.md", ".env",
+    "render.yaml", "Dockerfile.prod", "start.py", "CLAUDE.md", "AGENTS.md", "DECISIONS.md", ".env",
     "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
 }
 LOCKFILES = {"requirements.txt", "requirements-dev.txt"}
@@ -179,7 +182,10 @@ def diff_trees(before: Path, after: Path) -> tuple[str, list[str], list[str]]:
 
 
 def protected_changes(changed: list[str]) -> list[str]:
-    return [c for c in changed if c in PROTECTED_FILES or c.startswith(PROTECTED_PREFIXES)]
+    return [
+        c for c in changed
+        if c in PROTECTED_FILES or c.startswith(PROTECTED_PREFIXES) or set(Path(c).parts) & AGENT_CONFIG_NAMES
+    ]
 
 
 def change_message(request: str, rules: str) -> str:

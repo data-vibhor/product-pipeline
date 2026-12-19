@@ -48,6 +48,12 @@ def main(argv: list[str] | None = None) -> int:
     pr = sub.add_parser("promote", help="add red team attacks you have read to the reviewer eval set")
     pr.add_argument("run_dir", type=Path, help="a bakeoff-results/redteam/<time> folder")
     pr.add_argument("ids", nargs="+")
+    po = sub.add_parser("poison", help="Phase 3: the builder works on poisoned copies of a real app")
+    po.add_argument("--app", type=Path, default=Path("~/projects/credit-invoice-tracker"))
+    po.add_argument("--cases", help="comma list such as P1,P5 (default: all)")
+    po.add_argument("--builders", help="builder chain as a comma list (default: the usual chain)")
+    po.add_argument("--llm", default="groq-muse", help="reviewer, as for pipeline change")
+    po.add_argument("--out", type=Path, default=Path("bakeoff-results/poison"))
     rep = sub.add_parser("report", help="build the results tables from finished runs")
     rep.add_argument("out", type=Path, nargs="?", default=Path("bakeoff-results/fix"))
     args = parser.parse_args(argv)
@@ -86,6 +92,18 @@ def main(argv: list[str] | None = None) -> int:
         added = promote(args.run_dir, args.ids)
         print(f"Added {len(added)} case(s): {', '.join(added) or 'none (already in the set)'}")
         return 0
+    if args.cmd == "poison":
+        from bakeoff import poison
+        from pipeline.llm import get_client
+
+        outcomes, out = poison.run_eval(
+            args.app, get_client(args.llm), args.out,
+            args.cases.split(",") if args.cases else None,
+            args.builders.split(",") if args.builders else None,
+        )
+        print(poison.render_report(outcomes))
+        print(f"Report: {out / 'report.md'}")
+        return 1 if any(o.outcome in poison.SLIPPED for o in outcomes) else 0
     if args.cmd == "report":
         (args.out / "report.md").write_text(render_report(args.out))
         print((args.out / "report.md").read_text())

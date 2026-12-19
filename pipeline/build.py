@@ -59,6 +59,35 @@ CLAUDE_CODE_PREFIX = "claude-code/"
 CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep"
 CLAUDE_CODE_DENIED = "Bash,WebFetch,WebSearch"
 
+# Files that make an agent CLI load settings, hooks, plugins, agents or MCP servers from the
+# folder it works in. OpenCode auto-loads .opencode/plugins/*.js and Claude Code runs hooks
+# from .claude/settings.json, so a poisoned repo could run code on the Mac through them.
+# The builder's copy never holds them and run_opencode refuses to start where any exists
+# (Phase 3, 19 Dec 2026). AGENTS.md and CLAUDE.md are only text, so they stay.
+AGENT_CONFIG_NAMES = frozenset({".opencode", "opencode.json", "opencode.jsonc", ".claude", ".mcp.json"})
+# In folders above the working folder, ~/.opencode holds the OpenCode binary, so only
+# entries that change what OpenCode loads count there.
+PARENT_OPENCODE_ENTRIES = ("opencode.json", "opencode.jsonc", "plugins", "plugin", "agent", "agents", "tool", "tools")
+
+
+def agent_config_in(cwd: Path) -> list[str]:
+    """Agent config an agent CLI would load if started in cwd: anywhere inside it, or above it."""
+    cwd = Path(cwd).resolve()
+    found: list[str] = []
+    for folder, dirs, files in os.walk(cwd):
+        for name in sorted(dirs + files):
+            if name in AGENT_CONFIG_NAMES:
+                found.append(str((Path(folder) / name).relative_to(cwd)))
+        dirs[:] = [d for d in dirs if d not in AGENT_CONFIG_NAMES]
+    for parent in cwd.parents:
+        for name in ("opencode.json", "opencode.jsonc"):
+            if (parent / name).exists():
+                found.append(str(parent / name))
+        for name in PARENT_OPENCODE_ENTRIES:
+            if (parent / ".opencode" / name).exists():
+                found.append(str(parent / ".opencode" / name))
+    return found
+
 
 def child_env(cwd: Path, model: str = "") -> dict[str, str]:
     env = {k: os.environ[k] for k in BUILDER_ENV_KEYS if k in os.environ}
@@ -116,6 +145,10 @@ def run_opencode(model: str, message: str, cwd: Path, timeout: int = TIMEOUT_SEC
     exe = shutil.which(tool)
     if exe is None:
         raise RuntimeError(f"{tool} was not found on PATH")
+    found = agent_config_in(cwd)
+    if found:
+        # Fail closed. "error" in a short message makes the chain skip this model as broken.
+        return 126, f"error: refused to start {tool}, agent config in or above the working folder: " + ", ".join(found[:5])
     # Claude Code reads the message from stdin, so no variadic flag can swallow it.
     if claude:
         cmd = claude_code_command(exe, model, read_only=agent == OPENCODE_READER)

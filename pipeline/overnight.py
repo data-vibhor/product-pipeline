@@ -27,9 +27,11 @@ IGNORE_NAMES = (
 
 
 def _ignore(folder: str, names: list[str]) -> set[str]:
+    from pipeline.build import AGENT_CONFIG_NAMES
     from pipeline.change import is_secret_file
 
-    return set(shutil.ignore_patterns(*IGNORE_NAMES)(folder, names)) | {n for n in names if is_secret_file(n)}
+    skip = {n for n in names if is_secret_file(n) or n in AGENT_CONFIG_NAMES}
+    return set(shutil.ignore_patterns(*IGNORE_NAMES)(folder, names)) | skip
 
 
 def pending_tasks(folder: Path) -> list[Path]:
