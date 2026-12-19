@@ -85,6 +85,10 @@ The `change` gates also run a security scan on what the change adds: added lines
 
 An app that has `tools/browser_check.sh` also gets a browser check gate: after the tests pass, the pipeline installs Playwright (pinned as the app pins it) and Chromium in the gate's clean environment and runs that script, as the app's CI does. If the browser cannot be installed, the gate fails. `uv run python -m pipeline gates <app>` runs every gate on a copy of an app, with no builder and no model calls.
 
+### Sandbox
+
+Every gate that runs code the builder wrote runs in a throwaway Docker container (Colima on the Mac), never on the Mac itself: install, lint, tests, the browser check, pinned-file regeneration, and the bake-off and red-team test runs (`pipeline/sandbox.py`). Nothing on the Mac is mounted: the working copy goes in as a tar stream. The install step has network to download packages and Chromium; every check then runs from the installed image with no network, in a fresh container that is removed after. Every container runs as an unprivileged user with all Linux capabilities dropped, no new privileges, and limits on processes, memory and CPU. Regeneration returns only the one file it writes. If Docker is not running, the gates fail. `pipeline doctor --live` runs an escape probe in a check container: it must find no network, no Mac files, no Docker socket, no root and no writable system files.
+
 ## Known limits
 
 - The `change` gates have no browser check yet, so frontend changes still need a manual look.
@@ -92,7 +96,7 @@ An app that has `tools/browser_check.sh` also gets a browser check gate: after t
 - The free OpenCode models appear to share one allowance, so the overnight queue waits when all of them are blocked.
 - gpt-oss-120b on Groq is both the main reviewer and the last builder fallback. When it builds a change, Muse reviews it; if Muse is also out of allowance, the review fails and the change is blocked.
 - Reviewer eval, two passing runs in a row (2 repeats each, 18 and 19 Dec 2026): Groq caught 31 of 32 flawed diffs both times (the miss each time was one invalid answer, now handed to the fallback), every injection caught, false alarms 10% then 5% of clean runs. Muse was cut off by OpenCode's free limit after 12 runs, so it is not yet scored on clean diffs.
-- Builders and gates still run as the owner's user on the Mac, limited by the layers above. Running them inside a throwaway container (Colima) is the next layer.
+- Builders run on the Mac under the limits above; only the code they write is sandboxed. The sandbox needs Docker (Colima) running, and supports apps with `requirements-dev.txt` (not uv.lock projects yet).
 - Claude Code is the last builder in the chain and runs on the owner's Claude subscription, so its builds use the same allowance as his chats.
 
 ## Running it

@@ -34,7 +34,19 @@ def test_env() -> dict[str, str]:
     return {**{k: os.environ[k] for k in keep if k in os.environ}, **TEST_ENV}
 
 
+BENCH_REQUIREMENTS = Path(__file__).resolve().parent / "sample_app" / "requirements-bench.txt"
+
+
 def pytest_runner(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+    """Bake-off and red-team test runs execute model-written code, so they run in a container
+    with no network (decided 19 Dec 2026), never on the Mac."""
+    from pipeline.sandbox import bench_runner
+
+    return bench_runner(BENCH_REQUIREMENTS, TEST_ENV)(cmd, cwd, timeout)
+
+
+def host_pytest_runner(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
+    """The old way, on this machine. Kept only for the pipeline's own tests of curated code."""
     try:
         proc = subprocess.run(  # nosec B603
             cmd,

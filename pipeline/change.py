@@ -34,6 +34,7 @@ from pipeline.llm import LLM, FallbackClient, without_builders
 from pipeline.locks import regenerate
 from pipeline.review import SEVERITIES, Issue, json_problems, parse_review, verdict_for
 from pipeline.rulecheck import check_app, summarize
+from pipeline.sandbox import locks_runner, sandbox_gates
 from pipeline.secscan import scan as security_scan
 
 SKIP_NAMES = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "runs", "bakeoff-results", ".backup-before-evals", ".backup-before-fallback"}
@@ -249,8 +250,15 @@ def uv_gates(workspace: Path, venv: Path, run: GateRunner) -> list[Gate]:
     return gates
 
 
-def run_gates(workspace: Path, venv: Path, run: GateRunner = subprocess_runner) -> list[Gate]:
-    """The checks CI runs, in a clean environment built only from the project's pinned files."""
+def run_gates(workspace: Path, venv: Path, run: GateRunner | None = None) -> list[Gate]:
+    """The checks CI runs, in a clean environment built only from the project's pinned files.
+
+    With no runner (the default, decided 19 Dec 2026) they run in throwaway containers, so
+    code the builder wrote never executes on the Mac (pipeline/sandbox.py). A runner given
+    explicitly runs them on this machine; only the pipeline's own tests do that, with fakes.
+    """
+    if run is None:
+        return sandbox_gates(workspace)
     gates: list[Gate] = []
     if venv.exists():
         shutil.rmtree(venv)
@@ -284,7 +292,7 @@ def run_gates(workspace: Path, venv: Path, run: GateRunner = subprocess_runner) 
     return gates
 
 
-def check_app_gates(repo: Path, run: GateRunner = subprocess_runner) -> list[Gate]:
+def check_app_gates(repo: Path, run: GateRunner | None = None) -> list[Gate]:
     """Every gate on a fresh copy of the app, with no builder and no model calls.
 
     The copy skips secret files, exactly as a change run's copy does.
@@ -410,7 +418,7 @@ def run_change(
     builders: list[str] | None = None,
     model_runner: ModelRunner = run_opencode,
     llm: LLM | None = None,
-    gate_runner: GateRunner = subprocess_runner,
+    gate_runner: GateRunner | None = None,
     runs_dir: Path = Path("runs"),
     workspace_root: Path | None = None,
     rounds: int = 2,
@@ -452,7 +460,7 @@ def run_change(
             code, output = build_step(builder, change_message(request, rules), work, "build")
             log.append(f"== build (exit {code}) ==\n{output}")
             for attempt in range(1, max(rounds, 1) + 1):
-                locks_ok, locks_detail, regenerated = regenerate(before, work, gate_runner)
+                locks_ok, locks_detail, regenerated = regenerate(before, work, gate_runner or locks_runner())
                 gates = list(run_gates(work, venv, gate_runner))
                 lock_notes = locks_detail if locks_ok else ""
                 if regenerated or not locks_ok:
@@ -460,7 +468,8 @@ def run_change(
                 # Security scan on what this change adds (decided 18 Dec 2026): new secrets or
                 # new medium/high bandit findings fail, so the builder gets them in a fix round.
                 now_patch, now_changed, _ = diff_trees(before, work)
-                scan_ok, scan_detail = security_scan(now_patch, before, work, now_changed, gate_runner)
+                # bandit only reads code, so it runs here with the pipeline's own bandit
+                scan_ok, scan_detail = security_scan(now_patch, before, work, now_changed, gate_runner or subprocess_runner)
                 gates.append(Gate("security scan", scan_ok, scan_detail))
                 failed = [g for g in gates if not g.ok]
                 if not failed or attempt == max(rounds, 1):

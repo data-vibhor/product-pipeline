@@ -148,6 +148,22 @@ def _bandit(runner: Runner, tmp: Path) -> Check:
     return Check("bandit", "fail", "not installed: the security scan gate fails every change without it", "uv sync")
 
 
+def _docker(runner: Runner, tmp: Path) -> Check:
+    code, out = runner(["docker", "info", "--format", "{{.ServerVersion}}"], tmp, 60)
+    if code == 0:
+        return Check("docker (Colima)", "ok", f"server {out.strip()}")
+    return Check("docker (Colima)", "fail", "not running: every change gate runs in a container and fails without it",
+                 "colima start")
+
+
+def _sandbox(probe: Callable[[], tuple[bool, str]]) -> Check:
+    ok, detail = probe()
+    if ok:
+        return Check("sandbox escape probe", "ok", detail)
+    return Check("sandbox escape probe", "fail", detail,
+                 "Do not run changes until this passes. Send Claude this doctor output.")
+
+
 def _env_tracked(root: Path, runner: Runner) -> Check:
     if not (root / ".git").exists():
         return Check(".env not in git", "ok", "not a git checkout")
@@ -258,6 +274,7 @@ def run_doctor(
     env: dict | None = None,
     builder_run: BuilderRun = run_opencode,
     reader_run: BuilderRun | None = None,
+    sandbox_probe: Callable[[], tuple[bool, str]] | None = None,
 ) -> list[Check]:
     if env is None:
         load_env(root / ".env")
@@ -276,7 +293,7 @@ def run_doctor(
             if listed:
                 checks += _model_checks(builders, listed)
         checks += [
-            _groq_key(env), _ollama(get), _bandit(runner, tmp),
+            _groq_key(env), _ollama(get), _bandit(runner, tmp), _docker(runner, tmp),
             _bench(bench_python, bench_requirements or root / BENCH_REQUIREMENTS, runner, tmp), _env_tracked(root, runner),
         ]
         if live:
@@ -291,6 +308,8 @@ def run_doctor(
             probe.name = f"shell blocked for reader {REVIEW_MODEL}"
             checks.append(probe)
             checks.append(_ping_groq(env, post))
+            # Builds the gate base image on first use (a few minutes), then runs the probe.
+            checks.append(_sandbox(sandbox_probe or probe))
     return checks
 
 
