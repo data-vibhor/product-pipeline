@@ -103,7 +103,10 @@ def main() -> None:
     ch.add_argument("--builders", help="builder models in fallback order, comma separated")
     ch.add_argument("--max-calls", type=int, help="stop after this many model calls")
     ch.add_argument("--max-tokens", type=int, help="stop after this many tokens (where reported)")
-    ch.add_argument("--allow-protected", action="store_true", help="allow edits to CI, deploy and rule files")
+    ch.add_argument("--allow", default="", help="files or folders/ outside the app files the builder may change, "
+                    "comma separated (e.g. pyproject.toml,requirements.txt,requirements-dev.txt)")
+    ch.add_argument("--allow-sources", action="store_true",
+                    help="also allow changes to where packages come from (indexes, URLs, uv sources)")
     us = sub.add_parser("usage", help="show model calls, tokens, time and cost for a run")
     us.add_argument("target", help="a usage.jsonl file or a run folder")
     ud = sub.add_parser("usage-days", help="model calls per day, across all runs and benchmark folders")
@@ -189,7 +192,8 @@ def main() -> None:
                 llm=None if args.no_review else get_client(args.llm),
                 rounds=args.rounds,
                 builders=args.builders.split(",") if args.builders else None,
-                allow_protected=args.allow_protected,
+                allow=tuple(a for a in args.allow.split(",") if a.strip()),
+                allow_sources=args.allow_sources,
                 limits=Limits(max_calls=args.max_calls, max_tokens=args.max_tokens),
             )
         except (ValueError, RuntimeError) as err:

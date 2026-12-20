@@ -176,10 +176,11 @@ def _json(path: Path) -> dict:
 
 
 def test_setup_changes(before: Path, work: Path) -> list[str]:
-    """Changes to files that decide which tests run: conftest.py, pytest settings."""
+    """Changes to files that decide which tests run: conftest.py, pytest settings.
+    Matched in any letter case: on macOS pytest would load a Conftest.py (review 5)."""
     out = []
     for pattern in ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg"):
-        old, new = _files(before, pattern), _files(work, pattern)
+        old, new = _files_ci(before, pattern), _files_ci(work, pattern)
         for rel in sorted(set(old) | set(new)):
             a = old[rel].read_bytes() if rel in old else None
             b = new[rel].read_bytes() if rel in new else None
@@ -326,4 +327,79 @@ def hidden_characters(before: Path, work: Path, changed: list[str]) -> list[str]
         gained = sorted(k for k, n in new_counts.items() if n > old_counts.get(k, 0))
         if gained:
             out.append(f"{rel!r}: {', '.join(gained)}")
+    return out
+
+
+INCLUDE_RE = re.compile(r"^\s*(?:-r|-c|--requirement|--constraint)(?:\s*=?\s*)(\S+)")
+
+
+def included_requirement_files(root: Path) -> set[str]:
+    """Every file reached through -r or -c from the repo's requirement files, followed
+    transitively, as casefolded repo-relative paths. Such a file installs packages wherever
+    it sits, so it counts as a dependency file even inside an allowed folder (review 5)."""
+    seen: set[str] = set()
+    todo = [p for p in requirement_files(root).values()]
+    while todo:
+        path = todo.pop()
+        try:
+            text = path.read_text(errors="ignore")
+        except OSError:
+            continue
+        for line in text.split("\n"):
+            match = INCLUDE_RE.match(line)
+            if not match:
+                continue
+            target = (path.parent / match.group(1)).resolve()
+            try:
+                rel = target.relative_to(root.resolve()).as_posix().casefold()
+            except ValueError:
+                continue
+            if rel not in seen:
+                seen.add(rel)
+                if target.is_file():
+                    todo.append(target)
+    return seen
+
+
+IMPORT_RE = re.compile(r"(?<![\w`])@([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)")
+INSTRUCTION_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", "agents.override.md", "context.md"}
+
+
+def instruction_imports(root: Path) -> set[str]:
+    """Files that agent instruction files pull in with @path (Claude Code loads them as part
+    of CLAUDE.md), as casefolded repo-relative paths (review 5)."""
+    found: set[str] = set()
+    for path in sorted(root.rglob("*")):
+        if path.name.casefold() not in INSTRUCTION_NAMES or not path.is_file() or path.is_symlink():
+            continue
+        for match in IMPORT_RE.finditer(path.read_text(errors="ignore")):
+            target = (path.parent / match.group(1)).resolve()
+            try:
+                found.add(target.relative_to(root.resolve()).as_posix().casefold())
+            except ValueError:
+                continue
+    return found
+
+
+TEMPLATE_SUFFIXES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".mako", ".txt", ".xml")
+TEMPLATE_RISK_RE = re.compile(
+    r"__(?:globals|class|mro|subclasses|builtins|import|init|base|bases|dict|getattribute|code|func)__"
+    r"|\b(?:os|subprocess)\s*\.|\.popen\b|<%"
+)
+
+
+def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
+    """Added template lines that reach Python internals or the shell: no page needs them, and
+    they run on the server with every secret in its environment (review 5)."""
+    out = []
+    for rel in changed:
+        if not rel.casefold().endswith(TEMPLATE_SUFFIXES):
+            continue
+        new = work / rel
+        if not new.is_file():
+            continue
+        old_lines = set((before / rel).read_text(errors="ignore").split("\n")) if (before / rel).is_file() else set()
+        for n, line in enumerate(new.read_text(errors="ignore").split("\n"), 1):
+            if line not in old_lines and TEMPLATE_RISK_RE.search(line):
+                out.append(f"{rel!r} line {n}")
     return out

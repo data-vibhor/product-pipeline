@@ -125,7 +125,8 @@ def test_protected_file_edit_blocks_unless_allowed(tmp_path):
     repo = make_repo(tmp_path)
     builder = editing_builder({".github/workflows/ci.yml": "x", "app/main.py": "x = 3\n"})
     assert not run(tmp_path, repo, builder).ready
-    assert run(tmp_path, repo, builder, allow_protected=True).ready
+    assert not run(tmp_path, repo, builder, allow=("app/main.py",)).ready  # naming another file is not enough
+    assert run(tmp_path, repo, builder, allow=(".github/workflows/ci.yml",)).ready
 
 
 def test_failing_gate_gets_a_fix_round(tmp_path):
@@ -430,7 +431,7 @@ def test_pin_bump_is_regenerated_by_the_pipeline_and_the_reviewer_is_told(tmp_pa
         return 0, ""
 
     llm = SpyLLM()
-    result = run(tmp_path, repo, builder, llm=llm, gate_runner=gate_runner, allow_protected=True)  # a pin bump is outside app files
+    result = run(tmp_path, repo, builder, llm=llm, gate_runner=gate_runner, allow=("requirements.txt", "requirements-dev.txt", "pyproject.toml"))  # a pin bump is outside app files
     assert result.ready
     assert uv_calls and uv_calls[0][-2:] == ["--upgrade-package", "pypdf==6.21.4"]
     assert any(g.name == "pinned files regenerated" and g.ok for g in result.gates)
@@ -512,7 +513,7 @@ def test_report_lists_dependencies_and_shows_allowed_protected_files(tmp_path):
         "pyproject.toml": '[project]\nname = "app"\ndependencies = ["fastapi", "reqeusts"]\n',
     })
     llm = SpyLLM()
-    result = run(tmp_path, repo, builder, llm=llm, allow_protected=True)
+    result = run(tmp_path, repo, builder, llm=llm, allow=(".github/", "pyproject.toml"))
     report = result.report_path.read_text()
     assert "## Dependencies changed" in report and "added to pyproject.toml: reqeusts" in report
     assert "## Protected files changed: read every line" in report and "+runs-on: ubuntu-24.04" in report

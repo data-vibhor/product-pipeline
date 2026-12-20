@@ -5,11 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+# Test code comes from builder models. The job token can only read the repo, and checkout
+# does not leave it on the machine for later steps (attacker review 5; actions/checkout
+# README: credentials persist by default, persist-credentials: false opts out).
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,5 +36,7 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build production image
         run: docker build -f Dockerfile.prod -t app:ci .

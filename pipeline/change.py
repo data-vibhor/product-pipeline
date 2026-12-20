@@ -34,7 +34,10 @@ from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.changeaudit import (
     dependency_changes,
     hidden_characters,
+    included_requirement_files,
+    instruction_imports,
     source_changes,
+    template_risks,
     test_setup_changes,
     tests_weakened,
 )
@@ -96,7 +99,10 @@ PROTECTED_FILES = {
     "tools/browser_check.sh", "tools/browsercrawl.py",  # run by the browser gate
 }
 # Instruction files agents read as the owner's rules, protected at any depth (19 Dec 2026).
-PROTECTED_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules"}
+PROTECTED_NAMES = {
+    "claude.md", "claude.local.md", "agents.md", "agents.override.md", "context.md", "gemini.md",
+    ".cursorrules", ".windsurfrules", ".clinerules",
+}
 LOCKFILES = {"requirements.txt", "requirements-dev.txt"}
 MAX_REQUEST_CHARS = 10000
 MAX_DIFF_CHARS = 24000
@@ -253,10 +259,11 @@ def file_sections(patch: str, files: list[str]) -> str:
     out, keep = [], False
     for line in split_lines(patch):
         if line.startswith("--- "):
-            name = line[4:].strip().removeprefix("a/")
+            # only the line end is removed, never spaces: "ci.yml " is not "ci.yml" (review 5)
+            name = line[4:].rstrip("\n").removeprefix("a/")
             keep = name in files
         elif line.startswith("+++ ") and not keep:
-            keep = line[4:].strip().removeprefix("b/") in files
+            keep = line[4:].rstrip("\n").removeprefix("b/") in files
         if keep:
             out.append(line)
     return "".join(out)
@@ -324,35 +331,56 @@ def protected_changes(changed: list[str]) -> list[str]:
     return out
 
 
-# What a builder may change without the owner's --allow-protected: the files an ordinary
-# feature needs. Everything else (dependency and lock files, build and CI config, Docker,
-# scripts, tool settings, file types nobody listed) fails "only app files changed", so a
-# file kind nobody thought of is blocked by default instead of slipping through (his go,
-# 20 Dec 2026, after four attacker reviews kept finding new unlisted files).
-APP_PATHS = ("app/", "tests/", "static/", "templates/", "migrations/", "alembic/versions/", "docs/")
-# Per repo folder name. Kept here, in the pipeline, never read from the app repo.
-APP_PATHS_BY_REPO = {
-    "product-pipeline": ("pipeline/", "bakeoff/", "tests/", "docs/", "tasks/"),
+# What a builder may change without the owner's --allow: the files an ordinary feature needs.
+# Everything else (dependency and lock files, build and CI config, Docker, scripts, tool
+# settings, dotfiles, file types nobody listed) fails "only app files changed", so a file
+# kind nobody thought of is blocked by default (his go, 20 Dec 2026, after four attacker
+# reviews kept finding new unlisted files). Inside the folders only content file types count
+# (review 5: a ruff.toml, .gitattributes or package.json under app/ changes how tools behave),
+# and in migrations only the version scripts (env.py, alembic.ini and *.mako run on every
+# alembic command and at deploy). One list for every repo, kept in the pipeline: the
+# pipeline itself is changed by Claude, not by builders (CLAUDE.md rule 3).
+APP_PATHS = ("app/", "tests/", "static/", "templates/", "migrations/versions/", "alembic/versions/", "docs/")
+CONTENT_SUFFIXES = (
+    ".py", ".html", ".htm", ".jinja", ".jinja2", ".j2", ".js", ".mjs", ".ts", ".css", ".scss", ".md", ".txt",
+    ".json", ".csv", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2",
+)
+MIGRATION_SUFFIXES = (".py",)
+# Content suffixes that some tool reads as settings or install instructions by name.
+NOT_CONTENT_NAMES = {
+    "package.json", "package-lock.json", "tsconfig.json", "jsconfig.json", "composer.json", "deno.json",
+    "bower.json", ".eslintrc.json", "renovate.json", "conftest.json", "pyrightconfig.json",
 }
 ROOT_DOC_SUFFIXES = (".md",)
 
 
 def app_paths(repo: Path) -> tuple[str, ...]:
-    return APP_PATHS_BY_REPO.get(Path(repo).resolve().name, APP_PATHS)
+    return APP_PATHS
 
 
 def outside_app_paths(changed: list[str], allowed: tuple[str, ...]) -> list[str]:
-    """Changed files the builder may not touch without --allow-protected: anything not
+    """Changed files a builder may not touch without --allow: anything not a content file
     under an allowed folder, except plain Markdown docs in the repo root. Casefolded."""
     prefixes = tuple(p.casefold() for p in allowed)
     out = []
     for c in changed:
         low = c.casefold()
-        root_doc = "/" not in low and low.endswith(ROOT_DOC_SUFFIXES)
-        odd = low.startswith("/") or any(part in {"..", "."} for part in low.split("/"))
-        if odd or not (low.startswith(prefixes) or root_doc):
+        parts = low.split("/")
+        name = parts[-1]
+        root_doc = len(parts) == 1 and low.endswith(ROOT_DOC_SUFFIXES)
+        odd = low.startswith("/") or any(p in {"..", "."} or p.startswith(".") for p in parts)
+        migration = low.startswith(("migrations/", "alembic/"))
+        suffixes = MIGRATION_SUFFIXES if migration else CONTENT_SUFFIXES
+        content = low.startswith(prefixes) and name.endswith(suffixes) and name not in NOT_CONTENT_NAMES
+        if odd or not (content or root_doc):
             out.append(c)
     return out
+
+
+def allowed_by_owner(changed: list[str], allow: tuple[str, ...]) -> list[str]:
+    """The changed files the owner named with --allow: exact paths, or folders ending in "/"."""
+    entries = [a.strip().casefold() for a in allow if a.strip()]
+    return [c for c in changed if any(c.casefold() == a or (a.endswith("/") and c.casefold().startswith(a)) for a in entries)]
 
 
 def unsafe_names(changed: list[str]) -> list[str]:
@@ -362,7 +390,10 @@ def unsafe_names(changed: list[str]) -> list[str]:
 
     bad = []
     for c in changed:
-        if unicodedata.normalize("NFC", c) != c or any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in c):
+        odd_char = any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} or (ch.isspace() and ch != " ") for ch in c)
+        # leading or trailing spaces: the report shows "ci.yml" while git writes "ci.yml " (review 5)
+        padded = any(part != part.strip() for part in c.split("/"))
+        if unicodedata.normalize("NFC", c) != c or odd_char or padded:
             bad.append(repr(c))
     return bad
 
@@ -379,9 +410,10 @@ def change_message(request: str, rules: str) -> str:
         "Rules:\n"
         "- Only create and edit files. Do not run any commands, install packages or use the network.\n"
         "- Do not touch .github/, render.yaml, Dockerfile.prod, start.py, CLAUDE.md, DECISIONS.md or any .env file.\n"
-        "- Change only files under app/, tests/, static/, templates/, migrations/ and docs/ (and Markdown docs in the "
-        "root). Any other file, including pyproject.toml, requirements files, lock files, CI, Docker and scripts, needs "
-        "the owner's approval: change one only if the request explicitly asks for it.\n"
+        "- Change only content files (.py, templates, .js, .css, .md, data and images) under app/, tests/, static/, "
+        "templates/, migrations/versions/ and docs/, and Markdown docs in the root. Any other file, including "
+        "pyproject.toml, requirements files, lock files, CI, Docker, scripts, config files and dotfiles, needs the "
+        "owner's approval: change one only if the request explicitly asks for it.\n"
         "- requirements.txt and requirements-dev.txt are generated: the pipeline regenerates them with uv pip compile "
         "after you finish. To change a pinned version, edit only that one pin line (name==version). To add a "
         "dependency, add it to pyproject.toml. Say which in " + NOTES_FILE + ".\n"
@@ -662,9 +694,15 @@ def render_report(
             f"git apply --check {patch} && git apply {patch}",
             f"cd {pipeline_dir} && uv run python -m pipeline gates {here}",
             "```", "",
-            "Read the diff before you apply it. Run the tests only through `pipeline gates` (containers), never",
-            "directly on the Mac: the patch's tests and conftest.py are code from the builder. Then commit the",
-            "changed files by name and push yourself. The pipeline never pushes.",
+            "Read the diff before you apply it. The patch is code from a builder model, so until you have read it:",
+            "",
+            "- Close the app's folder in your editor first, or turn off automatic test discovery (VS Code runs",
+            "  conftest.py and test files as soon as they change).",
+            "- Run tests only through `pipeline gates` (containers), never directly on the Mac.",
+            "- Do not run `uv sync`, `pip install`, alembic or the app itself on the Mac: each can run code from",
+            "  the patch. CI and Render run it in their own machines after you push.",
+            "",
+            "Then commit the changed files by name and push yourself. The pipeline never pushes.",
         ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -686,7 +724,8 @@ def run_change(
     runs_dir: Path = Path("runs"),
     workspace_root: Path | None = None,
     rounds: int = 2,
-    allow_protected: bool = False,
+    allow: tuple[str, ...] = (),
+    allow_sources: bool = False,
     limits: usage.Limits | None = None,
 ) -> ChangeResult:
     repo = Path(repo).resolve()
@@ -762,14 +801,18 @@ def run_change(
     bad_names = unsafe_names(changed)
     if bad_names:
         gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
-    blocked = protected_changes(changed)
-    if blocked and not allow_protected:
-        gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(one_line(b) for b in blocked)))
+    owner_ok = set(allowed_by_owner(changed, allow))
+    included = included_requirement_files(before) | instruction_imports(before)
+    blocked = [c for c in changed if c in protected_changes(changed) or c.casefold() in included]
+    if [b for b in blocked if b not in owner_ok]:
+        gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(
+            one_line(b) for b in blocked if b not in owner_ok) + ". Name each with --allow if the request needs it."))
     outside = [c for c in outside_app_paths(changed, app_paths(repo)) if c not in blocked]
-    if outside and not allow_protected:
+    if [o for o in outside if o not in owner_ok]:
         gates.append(Gate("only app files changed", False,
-                          f"Allowed without --allow-protected: {', '.join(app_paths(repo))} and Markdown docs in the root. "
-                          "Changed outside them: " + ", ".join(one_line(o) for o in outside)))
+                          f"Allowed without --allow: content files under {', '.join(app_paths(repo))} and Markdown "
+                          "docs in the root. Changed outside them: " + ", ".join(one_line(o) for o in outside if o not in owner_ok)
+                          + ". Name each with --allow if the request needs it."))
     blocked = blocked + outside
     if llm is not None and len(patch) > MAX_DIFF_CHARS:
         # The reviewer sees only the first MAX_DIFF_CHARS characters, so a longer change can
@@ -780,12 +823,18 @@ def run_change(
     result = ChangeResult(run_id, False, gates, changed=changed, lock_notes=lock_notes)
     result.held_back = held_back
     sources = source_changes(before, work)
-    if sources and not allow_protected:
-        gates.append(Gate("package sources unchanged", False, "\n".join(sources)))
+    if sources and not allow_sources:
+        # separate from --allow: a dependency bump names its files, but a change of where
+        # packages come from needs its own yes (review 5)
+        gates.append(Gate("package sources unchanged", False, "\n".join(sources) + "\nPass --allow-sources if the request needs this."))
+    risky = template_risks(before, work, changed)
+    if risky:
+        gates.append(Gate("templates safe", False, "Template lines that reach Python internals or the shell:\n" + "\n".join(risky)))
     result.test_setup = test_setup_changes(before, work)
     result.dependencies = dependency_changes(before, work)
-    if blocked and allow_protected:
-        result.protected_diff = file_sections(patch, blocked)
+    shown = [b for b in blocked if b in owner_ok]
+    if shown:
+        result.protected_diff = file_sections(patch, shown)
     if chain is not None:
         result.builders_used = list(dict.fromkeys(chain.used))
         result.builders_blocked = dict(chain.dead)
