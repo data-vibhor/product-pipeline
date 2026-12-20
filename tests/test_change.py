@@ -430,7 +430,7 @@ def test_pin_bump_is_regenerated_by_the_pipeline_and_the_reviewer_is_told(tmp_pa
         return 0, ""
 
     llm = SpyLLM()
-    result = run(tmp_path, repo, builder, llm=llm, gate_runner=gate_runner)
+    result = run(tmp_path, repo, builder, llm=llm, gate_runner=gate_runner, allow_protected=True)  # a pin bump is outside app files
     assert result.ready
     assert uv_calls and uv_calls[0][-2:] == ["--upgrade-package", "pypdf==6.21.4"]
     assert any(g.name == "pinned files regenerated" and g.ok for g in result.gates)

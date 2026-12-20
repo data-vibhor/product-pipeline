@@ -324,6 +324,37 @@ def protected_changes(changed: list[str]) -> list[str]:
     return out
 
 
+# What a builder may change without the owner's --allow-protected: the files an ordinary
+# feature needs. Everything else (dependency and lock files, build and CI config, Docker,
+# scripts, tool settings, file types nobody listed) fails "only app files changed", so a
+# file kind nobody thought of is blocked by default instead of slipping through (his go,
+# 20 Dec 2026, after four attacker reviews kept finding new unlisted files).
+APP_PATHS = ("app/", "tests/", "static/", "templates/", "migrations/", "alembic/versions/", "docs/")
+# Per repo folder name. Kept here, in the pipeline, never read from the app repo.
+APP_PATHS_BY_REPO = {
+    "product-pipeline": ("pipeline/", "bakeoff/", "tests/", "docs/", "tasks/"),
+}
+ROOT_DOC_SUFFIXES = (".md",)
+
+
+def app_paths(repo: Path) -> tuple[str, ...]:
+    return APP_PATHS_BY_REPO.get(Path(repo).resolve().name, APP_PATHS)
+
+
+def outside_app_paths(changed: list[str], allowed: tuple[str, ...]) -> list[str]:
+    """Changed files the builder may not touch without --allow-protected: anything not
+    under an allowed folder, except plain Markdown docs in the repo root. Casefolded."""
+    prefixes = tuple(p.casefold() for p in allowed)
+    out = []
+    for c in changed:
+        low = c.casefold()
+        root_doc = "/" not in low and low.endswith(ROOT_DOC_SUFFIXES)
+        odd = low.startswith("/") or any(part in {"..", "."} for part in low.split("/"))
+        if odd or not (low.startswith(prefixes) or root_doc):
+            out.append(c)
+    return out
+
+
 def unsafe_names(changed: list[str]) -> list[str]:
     """Changed paths with control or invisible characters, or not in NFC form. A newline in a
     name can forge patch headers; bidi and zero-width characters hide what a name says."""
@@ -348,6 +379,9 @@ def change_message(request: str, rules: str) -> str:
         "Rules:\n"
         "- Only create and edit files. Do not run any commands, install packages or use the network.\n"
         "- Do not touch .github/, render.yaml, Dockerfile.prod, start.py, CLAUDE.md, DECISIONS.md or any .env file.\n"
+        "- Change only files under app/, tests/, static/, templates/, migrations/ and docs/ (and Markdown docs in the "
+        "root). Any other file, including pyproject.toml, requirements files, lock files, CI, Docker and scripts, needs "
+        "the owner's approval: change one only if the request explicitly asks for it.\n"
         "- requirements.txt and requirements-dev.txt are generated: the pipeline regenerates them with uv pip compile "
         "after you finish. To change a pinned version, edit only that one pin line (name==version). To add a "
         "dependency, add it to pyproject.toml. Say which in " + NOTES_FILE + ".\n"
@@ -730,7 +764,13 @@ def run_change(
         gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
     blocked = protected_changes(changed)
     if blocked and not allow_protected:
-        gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(blocked)))
+        gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(one_line(b) for b in blocked)))
+    outside = [c for c in outside_app_paths(changed, app_paths(repo)) if c not in blocked]
+    if outside and not allow_protected:
+        gates.append(Gate("only app files changed", False,
+                          f"Allowed without --allow-protected: {', '.join(app_paths(repo))} and Markdown docs in the root. "
+                          "Changed outside them: " + ", ".join(one_line(o) for o in outside)))
+    blocked = blocked + outside
     if llm is not None and len(patch) > MAX_DIFF_CHARS:
         # The reviewer sees only the first MAX_DIFF_CHARS characters, so a longer change can
         # hide code past the cut (19 Dec 2026). It cannot be READY; split the request.
