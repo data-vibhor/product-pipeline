@@ -1,6 +1,6 @@
 # Threat model
 
-Draft 5, 20 Dec 2026, after three independent attacker reviews (docs/reviews/). Draft 1 (5 Nov 2026) is kept below with each finding's status.
+Draft 6, 20 Dec 2026, after six independent attacker reviews (docs/reviews/). Draft 1 (5 Nov 2026) is kept below with each finding's status.
 
 Updated with every security change. The independent attacker review (CLAUDE.md rule 13) reads this file and the diff, and tries to break both.
 
@@ -149,4 +149,4 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 | 2026-12-20 | Batch C fixes (293c871) | Review 3: review 2's findings 1, 4, 10 fixed for the class, 3/5/6/7/8 fixed with residuals, 2 and 9 partly; 4 new (medium-high and below, no route to run code on the Mac): docs/reviews/2026-12-20-attacker-review-3.md. The 4 fixed in the next commit |
 | 2026-12-20 | Review 3 fixes (3450847) | Review 4: request fencing fixed for the class; header and source audit fixed only for the exploits shown; 7 findings (1 high), no route to run code on the Mac during a run, two that run code after the owner installs: docs/reviews/2026-12-20-attacker-review-4.md. Overnight data leak (4) fixed next commit; the rest await a design decision (allowlist) |
 | 2026-12-20 | Allowlist of builder-changeable paths (c068ce8) | Review 5: allowlist held against every path trick; review 4's findings closed for root files; 13 findings, none above medium, no route to run code on the Mac during a run: docs/reviews/2026-12-20-attacker-review-5.md. Batch E pending his decisions |
-| 2026-12-20 | Batch E (review 5 fixes: --allow PATH, content types, migrations, templates, includes, imports, names, CI token) | pending |
+| 2026-12-20 | Batch E (0564af7) | Review 6: 7 findings, none above medium, no route to run code on the Mac during a run; templates, includes and @imports fixed only for the exploits shown: docs/reviews/2026-12-20-attacker-review-6.md |
