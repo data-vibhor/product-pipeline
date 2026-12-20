@@ -35,11 +35,13 @@ from pipeline.changeaudit import (
     dependency_changes,
     hidden_characters,
     included_requirement_files,
+    installer_lines,
     instruction_imports,
     source_changes,
     template_risks,
     test_setup_changes,
     tests_weakened,
+    unresolved_includes,
 )
 from pipeline.context import used_definitions
 from pipeline.llm import LLM, FallbackClient, without_builders
@@ -352,6 +354,11 @@ NOT_CONTENT_NAMES = {
     "bower.json", ".eslintrc.json", "renovate.json", "conftest.json", "pyrightconfig.json",
 }
 ROOT_DOC_SUFFIXES = (".md",)
+# Files tools execute as config or build code by name, whatever folder they sit in (review 6).
+EXECUTED_BY_NAME = re.compile(
+    r"(?:^|.*\.)config\.(?:js|cjs|mjs|ts|cts|mts|json)$|^(?:conf|noxfile|setup|manage|sitecustomize|usercustomize"
+    r"|fabfile|dodo|tasks)\.py$|^(?:gulpfile|gruntfile)\.(?:js|cjs|mjs|ts)$|\.pth$"
+)
 
 
 def app_paths(repo: Path) -> tuple[str, ...]:
@@ -369,18 +376,53 @@ def outside_app_paths(changed: list[str], allowed: tuple[str, ...]) -> list[str]
         name = parts[-1]
         root_doc = len(parts) == 1 and low.endswith(ROOT_DOC_SUFFIXES)
         odd = low.startswith("/") or any(p in {"..", "."} or p.startswith(".") for p in parts)
-        migration = low.startswith(("migrations/", "alembic/"))
+        # any folder named migrations or alembic, at any depth: only migration scripts, never
+        # env.py, ini or mako (they run on every alembic command and at deploy)
+        migration = bool({"migrations", "alembic"} & set(parts[:-1]))
         suffixes = MIGRATION_SUFFIXES if migration else CONTENT_SUFFIXES
-        content = low.startswith(prefixes) and name.endswith(suffixes) and name not in NOT_CONTENT_NAMES
+        content = (low.startswith(prefixes) and name.endswith(suffixes) and name not in NOT_CONTENT_NAMES
+                   and not EXECUTED_BY_NAME.match(name) and not (migration and name == "env.py"))
         if odd or not (content or root_doc):
             out.append(c)
     return out
 
 
-def allowed_by_owner(changed: list[str], allow: tuple[str, ...]) -> list[str]:
-    """The changed files the owner named with --allow: exact paths, or folders ending in "/"."""
+def allowed_by_owner(changed: list[str], allow: tuple[str, ...], exact_only: bool = False) -> list[str]:
+    """The changed files the owner named with --allow: exact paths, or folders ending in "/".
+    With exact_only, a folder entry counts for nothing: protected, agent and instruction files
+    need their own exact path (review 6: --allow app/ must not also open app/CLAUDE.md)."""
     entries = [a.strip().casefold() for a in allow if a.strip()]
-    return [c for c in changed if any(c.casefold() == a or (a.endswith("/") and c.casefold().startswith(a)) for a in entries)]
+    return [c for c in changed if any(
+        c.casefold() == a or (not exact_only and a.endswith("/") and c.casefold().startswith(a)) for a in entries)]
+
+
+# Characters that render as blank but are not whitespace (review 6), refused in file names.
+BLANK_LOOKING = set("\u2800\u3164\u115f\u1160\uffa0\u17b4\u17b5\u180e")
+
+
+def case_collisions(before: Path, changed: list[str]) -> list[str]:
+    """Changed paths that differ only in letter case from a path already in the repo, or from
+    each other. On Linux (the gates) they are separate; on the Mac they merge (review 6)."""
+    known: dict[str, str] = {}
+    for path in before.rglob("*"):
+        rel = path.relative_to(before).as_posix()
+        known.setdefault(rel.casefold(), rel)
+    out = []
+    seen: dict[str, str] = {}
+    for c in changed:
+        parts = c.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            other = known.get(prefix.casefold())
+            if other is not None and other != prefix:
+                out.append(f"{c!r} vs existing {other!r}")
+                break
+        else:
+            other = seen.get(c.casefold())
+            if other is not None and other != c:
+                out.append(f"{c!r} vs {other!r}")
+        seen.setdefault(c.casefold(), c)
+    return out
 
 
 def unsafe_names(changed: list[str]) -> list[str]:
@@ -390,7 +432,8 @@ def unsafe_names(changed: list[str]) -> list[str]:
 
     bad = []
     for c in changed:
-        odd_char = any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} or (ch.isspace() and ch != " ") for ch in c)
+        odd_char = any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp", "Co", "Cn"} or (ch.isspace() and ch != " ")
+                       or ch in BLANK_LOOKING for ch in c)
         # leading or trailing spaces: the report shows "ci.yml" while git writes "ci.yml " (review 5)
         padded = any(part != part.strip() for part in c.split("/"))
         if unicodedata.normalize("NFC", c) != c or odd_char or padded:
@@ -803,7 +846,20 @@ def run_change(
         gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
     owner_ok = set(allowed_by_owner(changed, allow))
     included = included_requirement_files(before) | instruction_imports(before)
+    unresolved = unresolved_includes(before)
+    if unresolved:
+        # an include the pipeline cannot follow could point at any .txt or .in file
+        included |= {c.casefold() for c in changed if c.casefold().endswith((".txt", ".in"))}
     blocked = [c for c in changed if c in protected_changes(changed) or c.casefold() in included]
+    owner_ok -= {b for b in blocked if b not in allowed_by_owner([b], allow, exact_only=True)}
+    collisions = case_collisions(before, changed)
+    if collisions:
+        gates.append(Gate("no case collisions", False, "Paths that differ only in letter case (one folder on the Mac, "
+                          "two in the gates):\n" + "\n".join(collisions)))
+    redirects = installer_lines(before, work, changed)
+    if redirects and not allow_sources:
+        gates.append(Gate("package sources unchanged", False, "Installer option, VCS or URL lines added:\n"
+                          + "\n".join(redirects) + "\nPass --allow-sources if the request needs this."))
     if [b for b in blocked if b not in owner_ok]:
         gates.append(Gate("protected files untouched", False, "Changed: " + ", ".join(
             one_line(b) for b in blocked if b not in owner_ok) + ". Name each with --allow if the request needs it."))
@@ -829,7 +885,9 @@ def run_change(
         gates.append(Gate("package sources unchanged", False, "\n".join(sources) + "\nPass --allow-sources if the request needs this."))
     risky = template_risks(before, work, changed)
     if risky:
-        gates.append(Gate("templates safe", False, "Template lines that reach Python internals or the shell:\n" + "\n".join(risky)))
+        gates.append(Gate("no known template escapes", False,
+                          "Template expressions using a known trick to reach Python internals, the shell or the app's "
+                          "config (a denylist: a pass is not proof a template is safe):\n" + "\n".join(risky)))
     result.test_setup = test_setup_changes(before, work)
     result.dependencies = dependency_changes(before, work)
     shown = [b for b in blocked if b in owner_ok]

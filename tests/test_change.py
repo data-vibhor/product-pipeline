@@ -513,7 +513,9 @@ def test_report_lists_dependencies_and_shows_allowed_protected_files(tmp_path):
         "pyproject.toml": '[project]\nname = "app"\ndependencies = ["fastapi", "reqeusts"]\n',
     })
     llm = SpyLLM()
-    result = run(tmp_path, repo, builder, llm=llm, allow=(".github/", "pyproject.toml"))
+    # protected files need their exact path: a folder entry such as ".github/" does not open them
+    assert not run(tmp_path, repo, builder, llm=SpyLLM(), allow=(".github/", "pyproject.toml")).ready
+    result = run(tmp_path, repo, builder, llm=llm, allow=(".github/workflows/ci.yml", "pyproject.toml"))
     report = result.report_path.read_text()
     assert "## Dependencies changed" in report and "added to pyproject.toml: reqeusts" in report
     assert "## Protected files changed: read every line" in report and "+runs-on: ubuntu-24.04" in report

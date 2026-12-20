@@ -64,7 +64,10 @@ def _files_ci(root: Path, name: str) -> dict[str, Path]:
     }
 
 
-REQUIREMENT_PATTERNS = ("*requirements*.txt", "*requirements*.in", "constraints*.txt", "constraints*.in")
+REQUIREMENT_PATTERNS = (
+    "*requirements*.txt", "*requirements*.in", "constraints*.txt", "constraints*.in",
+    "*deps*.txt", "*deps*.in", "*dependencies*.txt", "*dependencies*.in",
+)
 
 
 def requirement_files(root: Path) -> dict[str, Path]:
@@ -243,6 +246,13 @@ def dependency_changes(before: Path, work: Path) -> list[str]:
     for name in sorted(old_pins.keys() & new_pins.keys()):
         if old_pins[name] != new_pins[name]:
             lines.append(f"re-pinned: {name} {old_pins[name]} -> {new_pins[name]}")
+    # unpinned names too: "reqeusts" added without a version is a dependency all the same (review 6)
+    old_req, new_req = requirement_files(before), requirement_files(work)
+    for rel in sorted(new_req):
+        old_lines = set(_req_lines(old_req[rel])) if rel in old_req else set()
+        for line in _req_lines(new_req[rel]):
+            if line not in old_lines and "==" not in line and not _is_source_line(line):
+                lines.append(f"added to {rel}: {line}")
     return lines + source_changes(before, work)
 
 
@@ -331,14 +341,53 @@ def hidden_characters(before: Path, work: Path, changed: list[str]) -> list[str]
 
 
 INCLUDE_RE = re.compile(r"^\s*(?:-r|-c|--requirement|--constraint)(?:\s*=?\s*)(\S+)")
+# "pip install -r path", "uv pip install -c path" and similar inside CI, Docker, Render and scripts
+INSTALL_ARG_RE = re.compile(r"(?:^|\s)(?:-r|-c|--requirement|--constraint)(?:\s+|=)[\"']?([^\s\"';|&)]+)")
+INSTALL_LINE_RE = re.compile(r"\b(?:pip3?|uv|pipx|poetry|pdm)\b.*\b(?:install|sync|compile)\b")
+INSTALLER_FILES = (".github/**/*.yml", ".github/**/*.yaml", "Dockerfile*", "*.Dockerfile", "render.yaml",
+                   "Procfile", "Makefile", "*.sh", "tox.ini", "noxfile.py", ".gitlab-ci.yml", "docker-compose*.yml")
+
+
+def _include_target(raw: str) -> str:
+    return raw.strip().strip("\"'")
+
+
+def unresolved_includes(root: Path) -> list[str]:
+    """Include lines whose target the pipeline cannot know (${VAR}, ~): fail closed (review 6)."""
+    out = []
+    for rel, path in sorted(requirement_files(root).items()):
+        for line in path.read_text(errors="ignore").split("\n"):
+            match = INCLUDE_RE.match(line)
+            if match and any(ch in _include_target(match.group(1)) for ch in "$%~`"):
+                out.append(f"{rel}: {line.strip()}")
+    return out
+
+
+def installer_targets(root: Path) -> set[str]:
+    """Requirement files that CI, Docker, Render or scripts install from directly."""
+    found: set[str] = set()
+    paths: set[Path] = set()
+    for pattern in INSTALLER_FILES:
+        paths.update(p for p in root.glob(pattern) if p.is_file() and not p.is_symlink())
+    for path in sorted(paths):
+        lines = [ln for ln in path.read_text(errors="ignore").split("\n") if INSTALL_LINE_RE.search(ln)]
+        for match in (m for ln in lines for m in INSTALL_ARG_RE.finditer(ln)):
+            target = (root / _include_target(match.group(1))).resolve()
+            try:
+                found.add(target.relative_to(root.resolve()).as_posix().casefold())
+            except ValueError:
+                continue
+    return found
 
 
 def included_requirement_files(root: Path) -> set[str]:
-    """Every file reached through -r or -c from the repo's requirement files, followed
-    transitively, as casefolded repo-relative paths. Such a file installs packages wherever
-    it sits, so it counts as a dependency file even inside an allowed folder (review 5)."""
-    seen: set[str] = set()
-    todo = [p for p in requirement_files(root).values()]
+    """Every file reached through -r or -c from the repo's requirement files, or installed
+    from directly by CI, Docker, Render or a script, followed transitively, as casefolded
+    repo-relative paths. Such a file installs packages wherever it sits, so it counts as a
+    dependency file even inside an allowed folder (reviews 5 and 6)."""
+    seen: set[str] = set(installer_targets(root))
+    todo = list(requirement_files(root).values())
+    todo += [root / rel for rel in seen if (root / rel).is_file()]
     while todo:
         path = todo.pop()
         try:
@@ -349,7 +398,7 @@ def included_requirement_files(root: Path) -> set[str]:
             match = INCLUDE_RE.match(line)
             if not match:
                 continue
-            target = (path.parent / match.group(1)).resolve()
+            target = (path.parent / _include_target(match.group(1))).resolve()
             try:
                 rel = target.relative_to(root.resolve()).as_posix().casefold()
             except ValueError:
@@ -361,45 +410,106 @@ def included_requirement_files(root: Path) -> set[str]:
     return seen
 
 
-IMPORT_RE = re.compile(r"(?<![\w`])@([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)")
-INSTRUCTION_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", "agents.override.md", "context.md"}
-
-
-def instruction_imports(root: Path) -> set[str]:
-    """Files that agent instruction files pull in with @path (Claude Code loads them as part
-    of CLAUDE.md), as casefolded repo-relative paths (review 5)."""
-    found: set[str] = set()
-    for path in sorted(root.rglob("*")):
-        if path.name.casefold() not in INSTRUCTION_NAMES or not path.is_file() or path.is_symlink():
-            continue
-        for match in IMPORT_RE.finditer(path.read_text(errors="ignore")):
-            target = (path.parent / match.group(1)).resolve()
-            try:
-                found.add(target.relative_to(root.resolve()).as_posix().casefold())
-            except ValueError:
-                continue
-    return found
-
-
-TEMPLATE_SUFFIXES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".mako", ".txt", ".xml")
-TEMPLATE_RISK_RE = re.compile(
-    r"__(?:globals|class|mro|subclasses|builtins|import|init|base|bases|dict|getattribute|code|func)__"
-    r"|\b(?:os|subprocess)\s*\.|\.popen\b|<%"
+# Added lines in any .txt or .in file that would make an installer fetch from somewhere else.
+INSTALLER_LINE_RE = re.compile(
+    r"^\s*(?:-[a-zA-Z]\b|--[a-z][a-z-]+)|^\s*(?:git|hg|svn|bzr)\+|^\s*\S+\s*@\s*\S+://|^\s*(?:https?|file)://\S+\.(?:whl|tar\.gz|zip)\b"
 )
 
 
-def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
-    """Added template lines that reach Python internals or the shell: no page needs them, and
-    they run on the server with every secret in its environment (review 5)."""
+def installer_lines(before: Path, work: Path, changed: list[str]) -> list[str]:
+    """Added option, VCS or URL lines in .txt/.in files anywhere: harmless in prose, but they
+    redirect an installer if any tool reads the file as requirements (review 6)."""
     out = []
     for rel in changed:
-        if not rel.casefold().endswith(TEMPLATE_SUFFIXES):
+        if not rel.casefold().endswith((".txt", ".in")):
             continue
         new = work / rel
         if not new.is_file():
             continue
         old_lines = set((before / rel).read_text(errors="ignore").split("\n")) if (before / rel).is_file() else set()
         for n, line in enumerate(new.read_text(errors="ignore").split("\n"), 1):
-            if line not in old_lines and TEMPLATE_RISK_RE.search(line):
+            if line not in old_lines and INSTALLER_LINE_RE.search(line):
                 out.append(f"{rel!r} line {n}")
+    return out
+
+
+# @path in an instruction file: any non-space characters, "\ " for a space (Claude Code memory docs)
+IMPORT_RE = re.compile(r"(?<![\w`@])@((?:\\ |[^\s`])+)")
+INSTRUCTION_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", "agents.override.md", "context.md"}
+IMPORT_HOPS = 5  # Claude Code follows up to four hops; one more for safety
+
+
+def instruction_imports(root: Path) -> set[str]:
+    """Files that agent instruction files pull in with @path, followed transitively (Claude
+    Code loads them as part of CLAUDE.md), as casefolded repo-relative paths (reviews 5, 6).
+    A path is protected whether or not it exists yet."""
+    found: set[str] = set()
+    root_resolved = root.resolve()
+    frontier = [p for p in sorted(root.rglob("*"))
+                if p.name.casefold() in INSTRUCTION_NAMES and p.is_file() and not p.is_symlink()]
+    for _ in range(IMPORT_HOPS):
+        nxt = []
+        for path in frontier:
+            try:
+                text = path.read_text(errors="ignore")
+            except OSError:
+                continue
+            for match in IMPORT_RE.finditer(text):
+                raw = match.group(1).replace("\\ ", " ").rstrip(".,;:)]}>\"'")
+                if not raw or raw.startswith(("http", "//", "~")) or ("/" not in raw and "." not in raw):
+                    continue  # web links, home-folder imports (outside the repo) and bare words such as @here
+                target = (path.parent / raw).resolve()
+                try:
+                    rel = target.relative_to(root_resolved).as_posix().casefold()
+                except ValueError:
+                    continue
+                if rel not in found:
+                    found.add(rel)
+                    if target.is_file() and not target.is_symlink():
+                        nxt.append(target)
+        frontier = nxt
+    return found
+
+
+TEMPLATE_SUFFIXES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".mako", ".xml", ".svg", ".txt")
+# Known template-escape tricks inside {{ }} or {% %}. A denylist: it catches the common forms
+# (dunders, |attr, escapes, built-up underscores, config and request objects), not every one
+# (review 6). The gate is named for what it is: "no known template escapes".
+TEMPLATE_RISK_RE = re.compile(
+    r"__|\|\s*attr\b|\\x[0-9a-fA-F]{2}|\\u00|\\[0-7]{3}|[\"']_[\"']\s*[*~]|~\s*[\"']_[\"']"
+    r"|\|\s*format\b|\|\s*join\b.*_|\b(?:config|request|self|lipsum|joiner|namespace|cycler|range|dict|getattr|os|subprocess|popen|import|globals|builtins)\b"
+)
+EXPRESSION_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>", re.DOTALL)
+# ${...} is a Mako expression, but also every JavaScript template literal, so only in .mako files
+MAKO_RE = re.compile(r"\$\{.*?\}", re.DOTALL)
+
+
+def _expressions(rel: str, text: str) -> list[str]:
+    found = EXPRESSION_RE.findall(text)
+    if rel.casefold().endswith(".mako"):
+        found += MAKO_RE.findall(text)
+    return found
+
+
+def _is_template(rel: str) -> bool:
+    low = rel.casefold()
+    return low.endswith(TEMPLATE_SUFFIXES) or "templates" in low.split("/")[:-1]
+
+
+def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
+    """Added template expressions that use a known trick to reach Python internals, the
+    shell or the app's config. Every file under a templates folder counts, whatever its
+    suffix, since an include renders it (review 6)."""
+    out = []
+    for rel in changed:
+        if not _is_template(rel):
+            continue
+        new = work / rel
+        if not new.is_file():
+            continue
+        old_text = (before / rel).read_text(errors="ignore") if (before / rel).is_file() else ""
+        old_exprs = set(_expressions(rel, old_text))
+        for expr in _expressions(rel, new.read_text(errors="ignore")):
+            if expr not in old_exprs and TEMPLATE_RISK_RE.search(expr):
+                out.append(f"{rel!r}: {expr[:80]!r}")
     return out
