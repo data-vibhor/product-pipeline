@@ -656,6 +656,9 @@ def _local_configs(repo: Path) -> list[Path]:
         hidden = any(p.startswith(".") for p in parts)
         if (hidden or parts[-1] in LOCAL_CONFIG_NAMES) and parts[-1] not in IGNORE_FILES:
             out.append(path)
+            if hidden and path.is_symlink() and path.is_dir() and path.resolve() != repo.resolve():
+                # rglob does not walk into a linked folder (review 10)
+                out += sorted(path.rglob("*"))[:MAX_EXTRA_CONFIGS]
     # agent instructions and settings in folders above the repo also load (reviews 8 and 9)
     home = Path.home().resolve()
     for parent in repo.resolve().parents:
@@ -708,6 +711,23 @@ def _config_tokens(path: Path, raw: str) -> list[str]:
     return tokens
 
 
+def linked_config_targets(repo: Path) -> set[str]:
+    """Where symlinked configs point inside the repo, casefolded (review 10): editing the target
+    edits the config. A folder target covers everything under it."""
+    out: set[str] = set()
+    root = repo.resolve()
+    for path in _local_configs(repo):
+        try:
+            linked = path.is_symlink() or any(
+                p.is_symlink() for p in path.parents if p != repo and p.is_relative_to(repo))
+        except OSError:
+            continue
+        rel = _rel(repo, path) if linked else None
+        if rel and rel != "." and path.resolve() != root:
+            out.add(rel)
+    return out
+
+
 def config_named_files(repo: Path) -> set[str]:
     """Repo files named by a hidden config, a git hook or an agent config of the real repo or
     its parent folders, as casefolded repo-relative paths (reviews 8 and 9). A token match:
@@ -752,10 +772,6 @@ def config_named_files(repo: Path) -> set[str]:
 # Commands the owner's tools run on their own in this repo (decided 21 Dec 2026, option A):
 # listed verbatim in the report and by `pipeline apply`, never blocked. A tool running a
 # changed file after the owner applied a patch is accepted residual; this makes it visible.
-RUNS_CODE_RE = re.compile(r"\b(?:python\d*(?:\.\d+)?|pytest|uv|uvx|pip|npm|npx|pnpm|yarn|bun|deno|node|make|bash|sh|zsh"
-                          r"|tox|nox|poetry|ruby|go|cargo|just|task)\b")
-
-
 def _load_jsonc(text: str):
     try:
         return json.loads(text)
@@ -776,8 +792,9 @@ def _command_text(entry: dict) -> str:
 
 def autorun_commands(repo: Path) -> list[tuple[str, str]]:
     """(where, command) for every command the owner's tools run on their own in repo: Claude
-    Code hooks and status line (repo and parent settings), project MCP servers, VS Code tasks
-    that run on folder open, VS Code test discovery, and git hooks. Read only."""
+    Code hooks and status line (repo and parent settings), project, VS Code and OpenCode MCP
+    servers, VS Code tasks that run on folder open, VS Code test discovery, and git hooks.
+    A config that cannot be read or has an unexpected shape is listed as such. Read only."""
     out: list[tuple[str, str]] = []
     home = Path.home().resolve()
     settings = [repo / ".claude" / n for n in ("settings.json", "settings.local.json")]
@@ -785,39 +802,76 @@ def autorun_commands(repo: Path) -> list[tuple[str, str]]:
         settings += [parent / ".claude" / n for n in ("settings.json", "settings.local.json")]
         if parent == home:
             break
-    for path in settings:
-        data = _read_json(path)
-        if not isinstance(data, dict):
+    readers = [(p, _claude_commands) for p in settings]
+    readers += [(repo / ".mcp.json", _mcp_commands), (repo / ".vscode" / "mcp.json", _mcp_commands),
+                (repo / "opencode.json", _mcp_commands), (repo / "opencode.jsonc", _mcp_commands),
+                (repo / ".vscode" / "tasks.json", _task_commands),
+                (repo / ".vscode" / "settings.json", _discovery_commands)]
+    for path, reader in readers:
+        if not path.is_file():
             continue
         where = _where(repo, path)
-        hooks = data.get("hooks")
-        if isinstance(hooks, dict):
-            for event, groups in hooks.items():
-                for group in groups if isinstance(groups, list) else []:
-                    for hook in (group.get("hooks") if isinstance(group, dict) else None) or []:
-                        if isinstance(hook, dict) and _command_text(hook):
-                            out.append((f"{where}: Claude Code {event} hook", _command_text(hook)))
-        status = data.get("statusLine")
-        if isinstance(status, dict) and _command_text(status):
-            out.append((f"{where}: Claude Code status line", _command_text(status)))
-    mcp = _read_json(repo / ".mcp.json")
-    if isinstance(mcp, dict) and isinstance(mcp.get("mcpServers"), dict):
-        for name, server in mcp["mcpServers"].items():
-            if isinstance(server, dict) and _command_text(server):
-                out.append((f".mcp.json: MCP server {name} (runs once approved)", _command_text(server)))
-    tasks = _read_json(repo / ".vscode" / "tasks.json")
-    if isinstance(tasks, dict):
-        for task in tasks.get("tasks") or []:
-            if isinstance(task, dict) and (task.get("runOptions") or {}).get("runOn") == "folderOpen":
-                out.append((".vscode/tasks.json: VS Code task on folder open", _command_text(task) or str(task.get("label"))))
-    elif (repo / ".vscode" / "tasks.json").is_file():
-        out.append((".vscode/tasks.json", "could not be read; check it for tasks that run on folder open"))
-    vs = _read_json(repo / ".vscode" / "settings.json")
-    if isinstance(vs, dict) and (vs.get("python.testing.pytestEnabled") or vs.get("python.testing.unittestEnabled")):
-        out.append((".vscode/settings.json: VS Code test discovery", "pytest --collect-only (imports conftest.py and test files)"))
+        data = _read_json(path)
+        try:
+            if not isinstance(data, dict):
+                raise TypeError("not a JSON object")
+            out += reader(where, data)
+        except (AttributeError, TypeError):
+            out.append((where, "could not be read; check it yourself for commands that run on their own"))
     for hook in hook_warnings(repo):
         out.append((hook, "git hook (pipeline apply turns hooks off; a hand-run git command does not)"))
+    try:
+        config = (repo / ".git" / "config").read_text(errors="ignore")
+    except OSError:
+        config = ""
+    for value in re.findall(r"(?im)^\s*(?:\[core\]\s*)?hookspath\s*=\s*(.+)$", config):
+        out.append((".git/config: core.hooksPath", f"git runs the hooks in {value.strip()}"))
     return out
+
+
+def _claude_commands(where: str, data: dict) -> list[tuple[str, str]]:
+    out = []
+    for event, groups in (data.get("hooks") or {}).items():
+        for group in groups:
+            for hook in group.get("hooks") or []:
+                if _command_text(hook):
+                    out.append((f"{where}: Claude Code {event} hook", _command_text(hook)))
+    status = data.get("statusLine")
+    if status and _command_text(status):
+        out.append((f"{where}: Claude Code status line", _command_text(status)))
+    return out
+
+
+def _mcp_commands(where: str, data: dict) -> list[tuple[str, str]]:
+    out = []
+    for key in ("mcpServers", "servers", "mcp"):
+        for name, server in (data.get(key) or {}).items():
+            cmd = server.get("command")
+            text = " ".join(str(c) for c in cmd) if isinstance(cmd, list) else _command_text(server)
+            if text:
+                out.append((f"{where}: MCP server {name}", text))
+    return out
+
+
+def _task_commands(where: str, data: dict) -> list[tuple[str, str]]:
+    tasks = data.get("tasks") or []
+    out = []
+    for task in tasks:
+        if (task.get("runOptions") or {}).get("runOn") != "folderOpen":
+            continue
+        # per-OS overrides and dependsOn run other commands: show the definitions as written
+        if any(k in task for k in ("dependsOn", "osx", "linux", "windows")) or not _command_text(task):
+            shown = json.dumps(tasks if "dependsOn" in task else task)
+        else:
+            shown = _command_text(task)
+        out.append((f"{where}: VS Code task on folder open", shown))
+    return out
+
+
+def _discovery_commands(where: str, data: dict) -> list[tuple[str, str]]:
+    if data.get("python.testing.pytestEnabled") or data.get("python.testing.unittestEnabled"):
+        return [(f"{where}: VS Code test discovery", "pytest --collect-only (imports conftest.py and test files)")]
+    return []
 
 
 def _read_json(path: Path):
@@ -835,8 +889,8 @@ def _where(repo: Path, path: Path) -> str:
 
 
 def autorun_exposure(commands: list[tuple[str, str]], changed: list[str]) -> list[str]:
-    """Changed code files a listed command could run (Python, JS, shell, Makefiles)."""
-    if not any(RUNS_CODE_RE.search(cmd) for _, cmd in commands):
+    """Changed files a listed command could run. Whenever anything runs on its own, every
+    changed file that is not plain text counts: guessing from the command missed forms (review 10)."""
+    if not commands:
         return []
-    code = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".toml", ".cfg", ".ini", ".json")
-    return [c for c in changed if c.casefold().endswith(code) or Path(c).name.casefold() in {"makefile", "conftest.py"}]
+    return [c for c in changed if not c.casefold().endswith((".md", ".txt", ".rst"))]

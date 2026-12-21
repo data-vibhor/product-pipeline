@@ -22,7 +22,7 @@ import subprocess  # nosec B404: fixed git argv only
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-GATES_VERSION = "review-9"
+GATES_VERSION = "review-10"
 NO_HOOKS = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 Runner = Callable[[Sequence[str], Path], tuple[int, str, str]]
 
@@ -66,6 +66,27 @@ def numstat_files(out: str) -> list[str]:
     return files
 
 
+def show_autorun(repo: Path, changed: list[str], say) -> None:
+    """Option A's visibility, at the moment the code lands (review 10). Read from the live repo."""
+    from pipeline.change import (
+        one_line,  # here, not at the top: change.py imports this module
+    )
+    from pipeline.changeaudit import autorun_commands, autorun_exposure
+
+    commands = autorun_commands(repo)
+    if not commands:
+        return
+    say("\nYour tools run these commands on their own in this repo:")
+    for where, cmd in commands:
+        say(f"  {one_line(where)}: {one_line(cmd)}")
+    exposed = autorun_exposure(commands, changed)
+    if exposed:
+        say("They could run these changed files. Read the diff before you open Claude Code or VS Code here:")
+        for name in exposed:
+            say(f"  {one_line(name)}")
+    say("")
+
+
 def apply_change(run: str, runs_dir: Path = Path("runs"), repo: Path | None = None, push: bool = False,
                  message: str | None = None, unreviewed: bool = False, git: Runner = git_runner, say=print) -> int:
     base = run_dir_for(run, runs_dir)
@@ -97,7 +118,11 @@ def apply_change(run: str, runs_dir: Path = Path("runs"), repo: Path | None = No
     if patch_sha256(patch) != result.get("patch_sha256"):
         say("change.patch is not the patch this run checked (its fingerprint differs). Nothing applied.")
         return 1
-    expected = [f for f in result.get("changed", []) if f not in set(result.get("binary", []))]
+    if result.get("binary"):
+        say("The run changed files the patch cannot carry (binary or not UTF-8), so applying it would commit "
+            f"only part of what was tested: {result['binary']!r}. Nothing applied.")
+        return 1
+    expected = result.get("changed", [])
     if not expected:
         say("The patch is empty. Nothing to apply.")
         return 1
@@ -149,6 +174,7 @@ def apply_change(run: str, runs_dir: Path = Path("runs"), repo: Path | None = No
             return 1
         if number == 1:
             applied = True
+            show_autorun(repo, expected, say)
     say("Applied and committed with hooks off" + (" and pushed." if push else ". Push with: pipeline apply --push, "
                                                    "or git -c core.hooksPath=/dev/null push --no-verify"))
     return 0

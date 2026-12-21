@@ -43,6 +43,7 @@ from pipeline.changeaudit import (
     installer_lines,
     instruction_imports,
     is_data_path,
+    linked_config_targets,
     source_changes,
     template_risks,
     test_setup_changes,
@@ -194,6 +195,14 @@ def copy_repo(repo: Path, dest: Path, untracked_seen: list[str] | None = None) -
             continue
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
+        if not new_local and (is_data_path(rel) or rel.casefold().endswith(UNTRACKED_DATA_SUFFIXES)):
+            # local rows in a tracked dev.db must not reach the provider (review 10)
+            blob = _head_blob(repo, rel)
+            if blob is None:
+                held.append(rel)
+            else:
+                target.write_bytes(blob)
+            continue
         shutil.copy2(src, target, follow_symlinks=False)
         if new_local and untracked_seen is not None:
             untracked_seen.append(rel)
@@ -220,6 +229,16 @@ SAFE_GIT = [
 ]
 SAFE_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_PAGER": "cat",
                 "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def _head_blob(repo: Path, rel: str) -> bytes | None:
+    """rel as last committed, or None when HEAD does not have it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | SAFE_GIT_ENV
+    proc = subprocess.run(  # nosec B603: fixed argv, settings above override the repo's config
+        [*SAFE_GIT, "cat-file", "blob", f"HEAD:{rel}"],
+        cwd=repo, capture_output=True, env=env, timeout=120, stdin=subprocess.DEVNULL, check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def git_files(repo: Path, split: bool = False):
@@ -977,6 +996,10 @@ def run_change(
     patch, changed, binary = diff_trees(before, work)
     if not changed:
         gates.append(Gate("something changed", False, "The builder made no change"))
+    if binary:
+        gates.append(Gate("whole change in the patch", False,
+                          "Binary or non-UTF-8 files changed; the patch cannot carry them: "
+                          + ", ".join(one_line(b) for b in binary)))
     new_links = sorted(set(symlinks(work)) - set(symlinks(before)))
     if new_links:
         gates.append(Gate("no new symlinks", False, "New symlinks in the working copy: " + ", ".join(new_links)))
@@ -997,7 +1020,9 @@ def run_change(
     if unresolved:
         # an include the pipeline cannot follow could point at any .txt or .in file
         included |= {c.casefold() for c in changed if c.casefold().endswith((".txt", ".in"))}
-    blocked = [c for c in changed if c in protected_changes(changed) or c.casefold() in included]
+    linked = linked_config_targets(real)
+    blocked = [c for c in changed if c in protected_changes(changed) or c.casefold() in included
+               or any(c.casefold() == t or c.casefold().startswith(t + "/") for t in linked)]
     owner_ok -= {b for b in blocked if b not in allowed_by_owner([b], allow, exact_only=True)}
     # dotfiles and files tools run by name need their exact path too: --allow app/ must not
     # open app/.vscode/tasks.json or app/vite.config.ts (review 7)
