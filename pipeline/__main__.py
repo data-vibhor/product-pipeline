@@ -113,9 +113,11 @@ def main() -> None:
     ud.add_argument("folders", nargs="*", default=["runs", "bakeoff-results"])
     apc = sub.add_parser("apply", help="apply a READY change to your repo and commit it, with git hooks off")
     apc.add_argument("run", help="change run id (runs/<id>) or its folder")
-    apc.add_argument("--repo", help="the app repo (default: the one the change ran on)")
+    apc.add_argument("--repo", help="the app repo; must be the one the change ran on")
     apc.add_argument("--push", action="store_true", help="also push, with hooks off")
     apc.add_argument("--message", help="commit message (default: from the request)")
+    apc.add_argument("--unreviewed", action="store_true",
+                     help="apply a run whose review did not pass (only after reading the whole diff)")
     gt = sub.add_parser("gates", help="run every change gate on a copy of an app, with no builder or model calls")
     gt.add_argument("app")
     dr = sub.add_parser("doctor", help="check tools, model names, keys and the bench venv before a long run")
@@ -230,7 +232,7 @@ def main() -> None:
         from pipeline.applychange import apply_change
 
         raise SystemExit(apply_change(args.run, repo=Path(args.repo) if args.repo else None, push=args.push,
-                                      message=args.message))
+                                      message=args.message, unreviewed=args.unreviewed))
     elif args.cmd == "gates":
         from pathlib import Path
 

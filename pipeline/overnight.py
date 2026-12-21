@@ -5,6 +5,7 @@ with retries, a time budget, and JSON and markdown reports. Standard library
 only: nothing here imports from other pipeline modules.
 """
 
+import inspect
 import json
 import shlex
 import subprocess  # nosec B404
@@ -107,10 +108,15 @@ def write_reports(report: QueueReport, report_dir: Path) -> None:
     for item in report.items:
         cells = [item["task"], item["status"], item["run_id"], item["attempts"], item["note"]]
         lines.append("| " + " | ".join(_cell(value) for value in cells) + " |")
-    lines += ["", "## Apply in this order", "", "From the app folder, after reading each patch:", "", "```"]
-    for patch in report.patches:
-        lines.append(f"git apply -p1 {shlex.quote(str(Path(patch).resolve()))}")
-    lines.append("```")
+    # pipeline apply, not git apply plus a hand commit: hooks stay off and the file list comes
+    # from each run's record (reviews 8 and 9)
+    pipeline_dir = shlex.quote(str(Path(__file__).resolve().parent.parent))
+    lines += ["", "## Apply in this order", "", "Read each patch first, then:", "", "```", f"cd {pipeline_dir}"]
+    for item in report.items:
+        if item["status"] == "done":
+            lines.append(f"uv run python -m pipeline apply {shlex.quote(str(item['run_id']))}")
+    lines += ["```", "", "Patches:", ""]
+    lines += [f"- {Path(patch).resolve()}" for patch in report.patches]
     (report_dir / "queue-report.md").write_text("\n".join(lines).rstrip() + "\n")
 
 
@@ -166,7 +172,11 @@ def run_queue(
             while True:
                 attempts += 1
                 current = (index, task, attempts)
-                result = runner(staging, request, builders)
+                # the scans of his hooks and configs read the real repo, not the staging copy (review 9)
+                if "scan_repo" in inspect.signature(runner).parameters:
+                    result = runner(staging, request, builders, scan_repo=repo)
+                else:
+                    result = runner(staging, request, builders)
                 if result.ready:
                     if apply_patch(result.patch_path, staging):
                         report.items.append(

@@ -628,11 +628,16 @@ def test_pipeline_apply_runs_no_hook_on_commit_or_push(tmp_path):
         h.chmod(0o755)
     run = tmp_path / "runs" / "change-1"
     run.mkdir(parents=True)
-    (run / "change.patch").write_text(
-        "--- a/tests/check.py\n+++ b/tests/check.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
-        "--- /dev/null\n+++ b/tests/new_test.py\n@@ -0,0 +1 @@\n+y = 1\n")
+    from pipeline.applychange import GATES_VERSION, patch_sha256
+
+    patch = ("--- a/tests/check.py\n+++ b/tests/check.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+             "--- /dev/null\n+++ b/tests/new_test.py\n@@ -0,0 +1 @@\n+y = 1\n")
+    (run / "change.patch").write_text(patch)
     (run / "request.md").write_text("Change x\n")
-    (run / "result.json").write_text(_json.dumps({"run_id": "change-1", "ready": True, "repo": str(repo)}))
+    (run / "result.json").write_text(_json.dumps({
+        "run_id": "change-1", "ready": True, "repo": str(repo), "review_verdict": "pass",
+        "changed": ["tests/check.py", "tests/new_test.py"], "binary": [],
+        "patch_sha256": patch_sha256(patch.encode()), "gates_version": GATES_VERSION}))
     out = []
     assert apply_change(str(run), push=True, say=out.append) == 0, out
     assert not marker.exists()

@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pipeline import usage
+from pipeline.applychange import GATES_VERSION, patch_sha256
 from pipeline.browsergate import browser_gate
 from pipeline.build import (
     AGENT_CONFIG_NAMES,
@@ -32,6 +33,8 @@ from pipeline.build import (
 )
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.changeaudit import (
+    autorun_commands,
+    autorun_exposure,
     config_named_files,
     dependency_changes,
     hidden_characters,
@@ -146,6 +149,9 @@ class ChangeResult:
     dependencies: list[str] = field(default_factory=list)
     held_back: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)
+    autorun: list[tuple[str, str]] = field(default_factory=list)
+    autorun_exposed: list[str] = field(default_factory=list)
+    untracked_seen: list[str] = field(default_factory=list)
     test_setup: list[str] = field(default_factory=list)
     protected_diff: str = ""
     changed: list[str] = field(default_factory=list)
@@ -156,7 +162,7 @@ class ChangeResult:
     builders_blocked: dict[str, str] = field(default_factory=dict)
 
 
-def copy_repo(repo: Path, dest: Path) -> list[str]:
+def copy_repo(repo: Path, dest: Path, untracked_seen: list[str] | None = None) -> list[str]:
     """Copy for the builder. Returns files held back (local data, or content that looks like a key).
 
     In a git repo the copy is an allowlist (review 8): every committed file, plus untracked
@@ -189,7 +195,12 @@ def copy_repo(repo: Path, dest: Path) -> list[str]:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, target, follow_symlinks=False)
-    return held + hold_back_secrets(dest)
+        if new_local and untracked_seen is not None:
+            untracked_seen.append(rel)
+    held += hold_back_secrets(dest)
+    if untracked_seen is not None:
+        untracked_seen[:] = [f for f in untracked_seen if f not in held]
+    return held
 
 
 # Content suffixes that, in a file the owner never committed, are more likely data than code.
@@ -281,19 +292,63 @@ def split_lines(text: str) -> list[str]:
     return lines
 
 
+def _git_header_name(line: str) -> str | None:
+    """The path in a "diff --git a/X b/X" header the pipeline wrote (both sides equal)."""
+    rest = line.rstrip("\n").removeprefix("diff --git a/")
+    if rest == line.rstrip("\n") or (len(rest) - 3) % 2:
+        return None
+    name = rest[: (len(rest) - 3) // 2]
+    return name if rest[len(name):] == " b/" + name else None
+
+
+def split_patch(patch: str) -> list[tuple[str, str]]:
+    """(path, section) per file, read by hunk structure: a line inside a hunk is content,
+    whatever it starts with, so added text like "++ b/x" or "diff --git" is never a header
+    (review 9). Patches without git headers fall back to "--- "/"+++ " pairs."""
+    sections: list[tuple[str, list[str]]] = []
+    old_left = new_left = 0
+    in_header = False  # between a "diff --git" line and its first hunk
+    lines = split_lines(patch)
+    for i, line in enumerate(lines):
+        if old_left > 0 or new_left > 0:
+            if line.startswith("+"):
+                new_left -= 1
+            elif line.startswith("-"):
+                old_left -= 1
+            elif not line.startswith("\\"):
+                old_left -= 1
+                new_left -= 1
+            sections[-1][1].append(line)
+            continue
+        match = HUNK_HEADER_RE.match(line)
+        if match and sections:
+            old_left = int(match.group(1) if match.group(1) is not None else 1)
+            new_left = int(match.group(2) if match.group(2) is not None else 1)
+            in_header = False
+            sections[-1][1].append(line)
+            continue
+        name = _git_header_name(line) if line.startswith("diff --git ") else None
+        if name is not None:
+            in_header = True
+        elif line.startswith("--- ") and not in_header:
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            old = line[4:].rstrip("\n").removeprefix("a/")
+            new = nxt[4:].rstrip("\n").removeprefix("b/") if nxt.startswith("+++ ") else old
+            name = new if old == "/dev/null" else old
+        if name is not None:
+            sections.append((name, [line]))
+        elif sections:
+            sections[-1][1].append(line)
+    return [(name, "".join(body)) for name, body in sections]
+
+
+HUNK_HEADER_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
 def file_sections(patch: str, files: list[str]) -> str:
-    """The parts of a unified diff that belong to the given files."""
-    out, keep = [], False
-    for line in split_lines(patch):
-        if line.startswith("--- "):
-            # only the line end is removed, never spaces: "ci.yml " is not "ci.yml" (review 5)
-            name = line[4:].rstrip("\n").removeprefix("a/")
-            keep = name in files
-        elif line.startswith("+++ ") and not keep:
-            keep = line[4:].rstrip("\n").removeprefix("b/") in files
-        if keep:
-            out.append(line)
-    return "".join(out)
+    """The parts of a diff that belong to the given files. Only the line end is removed from a
+    name, never spaces: "ci.yml " is not "ci.yml" (review 5)."""
+    return "".join(body for name, body in split_patch(patch) if name in files)
 
 
 def symlinks(root: Path) -> list[str]:
@@ -312,6 +367,10 @@ def _udiff(old: list[str], new: list[str], fromfile: str, tofile: str) -> str:
             line += "\n\\ No newline at end of file\n"
         out.append(line)
     return "".join(out)
+
+
+def _mode(path: Path) -> str:
+    return "100755" if path.stat().st_mode & 0o111 else "100644"
 
 
 def diff_trees(before: Path, after: Path) -> tuple[str, list[str], list[str]]:
@@ -334,7 +393,13 @@ def diff_trees(before: Path, after: Path) -> tuple[str, list[str], list[str]]:
         except UnicodeDecodeError:
             binary.append(rel)
             continue
-        patch.append(_udiff(
+        # git headers, so an empty new or deleted file is in the patch too (review 9)
+        header = f"diff --git a/{rel} b/{rel}\n"
+        if old_text is None:
+            header += f"new file mode {_mode(new_files[rel])}\n"
+        elif new_text is None:
+            header += f"deleted file mode {_mode(old_files[rel])}\n"
+        patch.append(header + _udiff(
             split_lines(old_text or ""),
             split_lines(new_text or ""),
             f"a/{rel}" if old_text is not None else "/dev/null",
@@ -772,6 +837,21 @@ def render_report(
         # Written by the builder and never reviewed: shown fenced, as text, never as instructions.
         lines += ["", "## Builder notes (written by the builder model, untrusted: do not run anything from here)", "",
                   *fenced(notes.strip())]
+    if result.untracked_seen:
+        lines += ["", "## Uncommitted files the builder saw", "",
+                  ("You never committed these, but they are content files in app folders, so the builder and its "
+                  "provider saw them. Move anything private out of the repo folder:"), ""]
+        lines += [f"- {one_line(f)}" for f in result.untracked_seen]
+    if result.autorun:
+        lines += ["", "## Commands your tools run on their own", "",
+                  ("Claude Code, VS Code or git run these in this repo without being asked (exactly as written in "
+                  "your config):"), ""]
+        for where, cmd in result.autorun:
+            lines += [f"- {one_line(where)}", *fenced(cmd)]
+        if result.autorun_exposed:
+            lines += ["", ("They can run code, so they could run these changed files. Read the diff before you open "
+                      "Claude Code or VS Code in this repo:"), ""]
+            lines += [f"- {one_line(f)}" for f in result.autorun_exposed]
     if result.hooks:
         lines += ["", "## Commit hooks in your repo", "",
                   ("These run on git commit or push and can run files this patch changed. Use `pipeline apply` "
@@ -800,6 +880,8 @@ def render_report(
             "- Do not run `uv sync`, `pip install`, alembic or the app itself on the Mac: each can run code from",
             "  the patch. CI and Render run it in their own machines after you push.",
             "- Do not commit or push by hand without hooks off: a hook would run.",
+            "- Do not open Claude Code or VS Code in the repo before reading it if the report lists commands",
+            "  your tools run on their own.",
         ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -824,8 +906,12 @@ def run_change(
     allow: tuple[str, ...] = (),
     allow_sources: bool = False,
     limits: usage.Limits | None = None,
+    scan_repo: Path | None = None,
 ) -> ChangeResult:
     repo = Path(repo).resolve()
+    # the owner's real repo, for the parse-only scans of his hooks and configs: the overnight
+    # queue builds on a staging copy that has none of them (review 9)
+    real = Path(scan_repo).resolve() if scan_repo else repo
     if not repo.is_dir():
         raise ValueError(f"{repo} is not a folder")
     request = request.strip()
@@ -843,8 +929,12 @@ def run_change(
     (base / "request.md").write_text(request + "\n")
     root.mkdir(parents=True, exist_ok=True)
     before, work, venv = root / f"{run_id}.before", root / run_id, root / f"{run_id}.venv"
-    held_back = copy_repo(repo, before)
+    untracked_seen: list[str] = []
+    held_back = copy_repo(repo, before, untracked_seen)
     copy_repo(repo, work)
+    if untracked_seen:
+        # files he never committed reach the builder and its provider: say so before any call (review 9)
+        print("Uncommitted files the builder will see: " + ", ".join(one_line(f) for f in untracked_seen))
 
     chain = Chain(builders or chain_from(), model_runner) if builder is None else None
     builder = chain if chain is not None else builder
@@ -901,8 +991,8 @@ def run_change(
     owner_ok = set(allowed_by_owner(changed, allow))
     # the real repo too (parse only): the copy drops .claude/, gitignored CLAUDE.local.md and
     # symlinked instruction files, whose imports Claude Code still loads (review 7)
-    included = (included_requirement_files(before) | instruction_imports(before) | instruction_imports(repo)
-                | config_named_files(repo))
+    included = (included_requirement_files(before) | instruction_imports(before) | instruction_imports(real)
+                | config_named_files(real))
     unresolved = unresolved_includes(before)
     if unresolved:
         # an include the pipeline cannot follow could point at any .txt or .in file
@@ -912,7 +1002,7 @@ def run_change(
     # dotfiles and files tools run by name need their exact path too: --allow app/ must not
     # open app/.vscode/tasks.json or app/vite.config.ts (review 7)
     owner_ok -= {c for c in changed if needs_exact_allow(c) and c not in allowed_by_owner([c], allow, exact_only=True)}
-    result_hooks = hook_warnings(repo)
+    result_hooks = hook_warnings(real)
     collisions = case_collisions(before, changed)
     if collisions:
         gates.append(Gate("no case collisions", False, "Paths that differ only in letter case (one folder on the Mac, "
@@ -940,6 +1030,9 @@ def run_change(
     result = ChangeResult(run_id, False, gates, changed=changed, lock_notes=lock_notes)
     result.held_back = held_back
     result.hooks = result_hooks
+    result.untracked_seen = untracked_seen
+    result.autorun = autorun_commands(real)
+    result.autorun_exposed = autorun_exposure(result.autorun, changed)
     sources = source_changes(before, work)
     if sources and not allow_sources:
         # separate from --allow: a dependency bump names its files, but a change of where
@@ -1001,19 +1094,23 @@ def run_change(
     result.ready = all(g.ok for g in gates) and not result.review_blocked
 
     result.patch_path = base / "change.patch"
-    result.patch_path.write_text(patch)
+    result.patch_path.write_bytes(patch.encode())
     notes_file = work / NOTES_FILE
     notes = notes_file.read_text(errors="ignore") if notes_file.exists() else ""
     result.report_path = base / "report.md"
-    result.report_path.write_text(render_report(request, run_id, result, notes, binary, repo, recorder.calls))
+    result.report_path.write_text(render_report(request, run_id, result, notes, binary, real, recorder.calls))
     (base / "result.json").write_text(json.dumps({
         "run_id": run_id,
-        "repo": str(Path(repo).resolve()),
+        "repo": str(real),
         "ready": result.ready,
         "gates": {g.name: g.ok for g in gates},
         "review_verdict": result.review_verdict,
         "review_error": result.review_error,
         "changed": changed,
+        "binary": binary,
+        # ties `pipeline apply` to this exact patch, repo and set of gates (review 9)
+        "patch_sha256": patch_sha256(patch.encode()),
+        "gates_version": GATES_VERSION,
         "usage": result.usage_totals,
         "builders_used": result.builders_used,
         "builders_blocked": result.builders_blocked,

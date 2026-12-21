@@ -221,7 +221,7 @@ def test_queue_reports_are_written(tmp_path):
         "stopped": "",
     }
     md = (report_dir / "queue-report.md").read_text()
-    assert "git apply -p1" in md
+    assert "uv run python -m pipeline apply run-1" in md and "git apply" not in md
     assert "a.md" in md and "done" in md and "run-1" in md
 
 
@@ -312,6 +312,6 @@ def test_report_markdown_apply_lines_are_runnable_and_cells_escaped(tmp_path):
     run_queue(repo, folder, runner, ["groq/x"], 3600, tmp_path / "reports")
 
     md = (tmp_path / "reports" / "queue-report.md").read_text()
-    assert f"git apply -p1 {patch_path}\n" in md
+    assert f"- {patch_path}\n" in md and "pipeline apply run-1" in md
     assert "<" not in md and ">" not in md
     assert "run\\|2" in md

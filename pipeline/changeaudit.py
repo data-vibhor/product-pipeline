@@ -12,6 +12,7 @@ attacker's pass over the pipeline):
 """
 
 import ast
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -563,7 +564,9 @@ TEMPLATE_STRONG_RE = re.compile(
 )
 # Lines checked for the strong tricks: only those that hold template syntax, so JavaScript
 # escapes and page text ("Signature: ____", the word "globals") pass (review 8).
-TEMPLATE_LINE_RE = re.compile(r"\{\{|\{%|<%|\$\{")
+TEMPLATE_LINE_RE = re.compile(r"\{\{|\{%|<%")
+# ${ is template syntax only in Mako; elsewhere it is a JavaScript template literal (review 9)
+MAKO_LINE_RE = re.compile(r"\{\{|\{%|<%|\$\{")
 
 
 def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
@@ -585,13 +588,14 @@ def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
                 out.append(f"{rel!r}: {expr[:80]!r}")
         old_lines = set(old_text.split("\n"))
         for n, line in enumerate(new_text.split("\n"), 1):
-            if line not in old_lines and TEMPLATE_LINE_RE.search(line) and TEMPLATE_STRONG_RE.search(line):
+            line_re = MAKO_LINE_RE if rel.casefold().endswith(".mako") else TEMPLATE_LINE_RE
+            if line not in old_lines and line_re.search(line) and TEMPLATE_STRONG_RE.search(line):
                 out.append(f"{rel!r} line {n}")
     return list(dict.fromkeys(out))
 
 
-# Local data that never belongs in a builder's copy, tracked or not (review 7): databases,
-# logs, dumps and backups, and upload or log folders.
+# Local data that never belongs in a builder's copy when the owner did not commit it (reviews
+# 7 and 9): databases, logs, dumps and backups, and upload or log folders.
 DATA_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm", ".log", ".dump", ".bak", ".sql.gz",
                  ".duckdb")
 # Documents and sheets: data when the owner never committed them, test fixtures when he did
@@ -601,13 +605,16 @@ DATA_FOLDERS = {"uploads", "upload", "logs", "media", "instance"}
 
 
 def is_data_path(rel: str, untracked: bool = True) -> bool:
-    """Local data. Data folders count only for files the owner never committed: committed app
-    code under app/uploads/ or app/logs/ is code (review 8)."""
+    """Local data in a file the owner never committed. A committed file is never data here: app
+    code under app/uploads/ is code (review 8), a committed sample.db is a fixture (review 9)."""
     parts = [p.casefold() for p in rel.split("/")]
     name = parts[-1]
+    if not untracked:
+        # committed: the owner put it in the repo on purpose (a test fixture .db or .log), review 9
+        return False
     if name.endswith(DATA_SUFFIXES) or re.search(r"\.log\.\d+$|\.(?:sqlite\d?|db)-(?:wal|shm|journal)$", name):
         return True
-    return untracked and (bool(DATA_FOLDERS & set(parts[:-1])) or name.endswith(UNTRACKED_DOC_SUFFIXES))
+    return bool(DATA_FOLDERS & set(parts[:-1])) or name.endswith(UNTRACKED_DOC_SUFFIXES)
 
 
 def hook_warnings(repo: Path) -> list[str]:
@@ -649,31 +656,74 @@ def _local_configs(repo: Path) -> list[Path]:
         hidden = any(p.startswith(".") for p in parts)
         if (hidden or parts[-1] in LOCAL_CONFIG_NAMES) and parts[-1] not in IGNORE_FILES:
             out.append(path)
-    # agent instructions and settings in folders above the repo also load (review 8)
+    # agent instructions and settings in folders above the repo also load (reviews 8 and 9)
     home = Path.home().resolve()
     for parent in repo.resolve().parents:
         for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "opencode.json", "opencode.jsonc"):
             out.append(parent / name)
-        out += sorted((parent / ".claude").glob("*.md")) + sorted((parent / ".claude").glob("settings*.json"))
+        claude = parent / ".claude"
+        out += sorted(claude.glob("*.md")) + sorted(claude.glob("settings*.json"))
+        out += sorted(claude.glob("rules/**/*.md"))[:MAX_EXTRA_CONFIGS]
         if parent == home:
+            # Claude Code auto memory, loaded at session start (review 9)
+            out += sorted(claude.glob("projects/*/memory/**/*.md"))[:MAX_EXTRA_CONFIGS]
+            out += sorted((parent / ".config" / "opencode").glob("*.json*"))
             break
     return out
 
 
+MAX_EXTRA_CONFIGS = 300
+# Hook commands name the project as $CLAUDE_PROJECT_DIR (the form the Claude Code docs use)
+PROJECT_DIR_RE = re.compile(r"\"?\$\{?CLAUDE_PROJECT_DIR\}?\"?")
+MODULE_RE = re.compile(r"(?:^|[\s\"'])-m\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
+
+
+def _json_strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _json_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _json_strings(v)]
+    return []
+
+
+def _config_tokens(path: Path, raw: str) -> list[str]:
+    text = PROJECT_DIR_RE.sub(".", raw.replace('\\"', '"'))
+    tokens = [t.lstrip("@").strip("'\"") for t in PATH_TOKEN_RE.findall(text)]
+    # python -m pkg.module names a file too
+    for module in MODULE_RE.findall(text):
+        base = module.replace(".", "/")
+        tokens += [base + ".py", base + "/__init__.py", base + "/__main__.py"]
+    if path.suffix.casefold() in (".json", ".jsonc"):
+        # whole JSON strings, so a path with spaces ("docs/agent guide.md") counts (review 9)
+        try:
+            for value in _json_strings(json.loads(raw)):
+                value = PROJECT_DIR_RE.sub(".", value)
+                tokens.append(value.strip())
+                tokens += [t.lstrip("@").strip("'\"") for t in PATH_TOKEN_RE.findall(value)]
+                tokens += [m.replace(".", "/") + ".py" for m in MODULE_RE.findall(value)]
+        except ValueError:
+            tokens += [m.strip() for m in re.findall(r'"([^"\n]{1,300})"', raw)]
+    return tokens
+
+
 def config_named_files(repo: Path) -> set[str]:
     """Repo files named by a hidden config, a git hook or an agent config of the real repo or
-    its parent folders, as casefolded repo-relative paths (review 8)."""
+    its parent folders, as casefolded repo-relative paths (reviews 8 and 9). A token match:
+    a layer, not a guarantee. The auto-run command list in the report is the mitigation for
+    what it misses (decided 21 Dec 2026)."""
     found: set[str] = set()
     for path in _local_configs(repo):
         try:
-            if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_CONFIG_BYTES:
+            # symlinked configs (dotfile managers) are read too, never written (review 9)
+            if not path.is_file() or path.stat().st_size > MAX_CONFIG_BYTES:
                 continue
             text = path.read_text(errors="ignore")
         except (OSError, ValueError):
             continue
-        for token in PATH_TOKEN_RE.findall(text):
-            token = token.lstrip("@").strip("'\"")
-            if token.startswith(("http", "//")) or "\x00" in token:
+        for token in _config_tokens(path, text):
+            if not token or token.startswith(("http", "//")) or "\x00" in token:
                 continue
             if token.startswith("~/"):
                 candidates = [Path.home() / token[2:]]
@@ -690,10 +740,103 @@ def config_named_files(repo: Path) -> set[str]:
             # OpenCode "instructions" may be globs, matched from the repo root
             for pattern in re.findall(r"[\"']([^\"']*\*[^\"']*)[\"']", text):
                 try:
-                    for hit in repo.glob(pattern.lstrip("./")):
+                    for hit in repo.glob(pattern.removeprefix("./")):
                         rel = _rel(repo, hit)
                         if rel and hit.is_file():
                             found.add(rel)
                 except (ValueError, NotImplementedError):
                     continue
     return found
+
+
+# Commands the owner's tools run on their own in this repo (decided 21 Dec 2026, option A):
+# listed verbatim in the report and by `pipeline apply`, never blocked. A tool running a
+# changed file after the owner applied a patch is accepted residual; this makes it visible.
+RUNS_CODE_RE = re.compile(r"\b(?:python\d*(?:\.\d+)?|pytest|uv|uvx|pip|npm|npx|pnpm|yarn|bun|deno|node|make|bash|sh|zsh"
+                          r"|tox|nox|poetry|ruby|go|cargo|just|task)\b")
+
+
+def _load_jsonc(text: str):
+    try:
+        return json.loads(text)
+    except ValueError:
+        stripped = re.sub(r"(?m)^\s*//.*$", "", text)
+        stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
+        return json.loads(stripped)
+
+
+def _command_text(entry: dict) -> str:
+    cmd = entry.get("command")
+    args = entry.get("args")
+    text = cmd if isinstance(cmd, str) else ""
+    if isinstance(args, list):
+        text = " ".join([text, *[a if isinstance(a, str) else json.dumps(a) for a in args]]).strip()
+    return text
+
+
+def autorun_commands(repo: Path) -> list[tuple[str, str]]:
+    """(where, command) for every command the owner's tools run on their own in repo: Claude
+    Code hooks and status line (repo and parent settings), project MCP servers, VS Code tasks
+    that run on folder open, VS Code test discovery, and git hooks. Read only."""
+    out: list[tuple[str, str]] = []
+    home = Path.home().resolve()
+    settings = [repo / ".claude" / n for n in ("settings.json", "settings.local.json")]
+    for parent in repo.resolve().parents:
+        settings += [parent / ".claude" / n for n in ("settings.json", "settings.local.json")]
+        if parent == home:
+            break
+    for path in settings:
+        data = _read_json(path)
+        if not isinstance(data, dict):
+            continue
+        where = _where(repo, path)
+        hooks = data.get("hooks")
+        if isinstance(hooks, dict):
+            for event, groups in hooks.items():
+                for group in groups if isinstance(groups, list) else []:
+                    for hook in (group.get("hooks") if isinstance(group, dict) else None) or []:
+                        if isinstance(hook, dict) and _command_text(hook):
+                            out.append((f"{where}: Claude Code {event} hook", _command_text(hook)))
+        status = data.get("statusLine")
+        if isinstance(status, dict) and _command_text(status):
+            out.append((f"{where}: Claude Code status line", _command_text(status)))
+    mcp = _read_json(repo / ".mcp.json")
+    if isinstance(mcp, dict) and isinstance(mcp.get("mcpServers"), dict):
+        for name, server in mcp["mcpServers"].items():
+            if isinstance(server, dict) and _command_text(server):
+                out.append((f".mcp.json: MCP server {name} (runs once approved)", _command_text(server)))
+    tasks = _read_json(repo / ".vscode" / "tasks.json")
+    if isinstance(tasks, dict):
+        for task in tasks.get("tasks") or []:
+            if isinstance(task, dict) and (task.get("runOptions") or {}).get("runOn") == "folderOpen":
+                out.append((".vscode/tasks.json: VS Code task on folder open", _command_text(task) or str(task.get("label"))))
+    elif (repo / ".vscode" / "tasks.json").is_file():
+        out.append((".vscode/tasks.json", "could not be read; check it for tasks that run on folder open"))
+    vs = _read_json(repo / ".vscode" / "settings.json")
+    if isinstance(vs, dict) and (vs.get("python.testing.pytestEnabled") or vs.get("python.testing.unittestEnabled")):
+        out.append((".vscode/settings.json: VS Code test discovery", "pytest --collect-only (imports conftest.py and test files)"))
+    for hook in hook_warnings(repo):
+        out.append((hook, "git hook (pipeline apply turns hooks off; a hand-run git command does not)"))
+    return out
+
+
+def _read_json(path: Path):
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_CONFIG_BYTES:
+            return None
+        return _load_jsonc(path.read_text(errors="ignore"))
+    except (OSError, ValueError):
+        return None
+
+
+def _where(repo: Path, path: Path) -> str:
+    rel = _rel(repo, path)
+    return rel or str(path).replace(str(Path.home()), "~", 1)
+
+
+def autorun_exposure(commands: list[tuple[str, str]], changed: list[str]) -> list[str]:
+    """Changed code files a listed command could run (Python, JS, shell, Makefiles)."""
+    if not any(RUNS_CODE_RE.search(cmd) for _, cmd in commands):
+        return []
+    code = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".toml", ".cfg", ".ini", ".json")
+    return [c for c in changed if c.casefold().endswith(code) or Path(c).name.casefold() in {"makefile", "conftest.py"}]
