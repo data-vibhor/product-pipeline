@@ -43,7 +43,7 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 - Patch and report in `runs/` (owner reads them; patch may be pushed to a public repo). Every value from the repo, builder or reviewer, and the change request itself (it may be pasted from elsewhere), is printed as one plain line or inside a fence it cannot close; the Apply commands use the absolute, quoted patch path; the report tells the owner to run tests only via `pipeline gates`.
 - The patch format: patches are built and read splitting on "\n" only, as git does, and a change that adds control, line-separator or invisible characters fails, so no check sees different lines than git writes.
 - The owner's own steps after READY: `git apply`, opening the repo in an editor or Claude Code, committing. Patch content (hooks, editor tasks, conftest) could run then, so those files are protected.
-- `pipeline apply --push` pushes exactly the committed file set from the run record, not from patch text (review 9).
+- `pipeline apply` commits exactly the file set from the run record, not from patch text (review 9). `--push` then runs a plain `git push` of the current branch, which also sends any earlier unpushed commits of the owner's.
 - Reviewer and red-team prompts sent to Groq or OpenCode providers
 - Builder prompts and file reads sent to the builder's provider (the whole working copy is readable by the builder, so it must hold no secret)
 - macOS notifications (`autopilot`)
