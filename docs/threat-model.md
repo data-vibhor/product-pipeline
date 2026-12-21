@@ -52,6 +52,8 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 
 ## Known gaps and accepted risks
 
+- Frozen 21 Dec 2026 with these lows open (review 11): tracked files under uploads/, upload/, logs/, media/ or instance/ reach the builder as in HEAD (uncommitted edits ignored, staged new files held back); a symlink loop with a dot name crashes a run; a config folder linked outside the repo can hang a run; data files copied from HEAD skip line-ending and LFS conversion; a parent folder's .claude linked into the repo is not protected.
+
 
 - The owner's own global OpenCode plugins (`~/.config/opencode/plugins`) load in every builder run. Trusted as the owner's; doctor does not list them.
 - The builder can read every file in the copy and send it to its provider. Mitigated, not guaranteed: secret-named files and files with a real key format are held back, but a secret in an unknown format (a plain password in a config file) still reaches the builder.
@@ -161,4 +163,4 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 | 2026-12-21 | Review 7 fixes (6ca350e) | Review 8: stop rule not met; 3 medium-low outside the residual (instructed push runs pre-push hooks, tool configs in the real repo that run repo files, OpenCode instructions and ~ imports); no route to run code on the Mac during a run: docs/reviews/2026-12-21-attacker-review-8.md |
 | 2026-12-21 | Review 8 fixes (9a1f617, 4d192e9) | Review 9: stop rule not met; 2 medium-low outside the residual (documented Claude Code hook forms still run builder files after apply; `pipeline apply` file list can be injected from patch text); hooks off on commit and push verified; no route to run code on the Mac during a run: docs/reviews/2026-12-21-attacker-review-9.md |
 | 2026-12-21 | Review 9 fixes: pipeline apply from the run record, fingerprint, git patch headers, auto-run command list (option A) | Review 10 (Sonnet): stop rule not met; 1 medium-low (`pipeline apply` does not list auto-run commands, report list has gaps), low: symlinked config targets, binary files dropped by apply, tracked data files with local contents. docs/reviews/2026-12-21-attacker-review-10.md |
-| 2026-12-21 | Review 10 fixes: apply lists auto-run commands, symlinked config targets protected, binary changes fail, tracked data files copied from HEAD | pending review 11 |
+| 2026-12-21 | Review 10 fixes: apply lists auto-run commands, symlinked config targets protected, binary changes fail, tracked data files copied from HEAD | Review 11 (Sonnet, this commit only): stop rule met, 4 lows recorded as known gaps, pipeline frozen: docs/reviews/2026-12-21-attacker-review-11.md |
