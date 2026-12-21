@@ -57,7 +57,13 @@ CLAUDE_CODE_PREFIX = "claude-code/"
 # Claude Code (last-resort builder): --restricted removes the shell and other code-running
 # tools and keeps file tools inside the working folder; --tools lists the only tools it gets.
 CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep"
-CLAUDE_CODE_DENIED = "Bash,WebFetch,WebSearch"
+# Read rules for env files (doctor --live, 21 Dec 2026: the builder read .env in its folder).
+# Named one by one because a .env.* rule would also hide .env.example, which builds may edit.
+CLAUDE_CODE_SECRET_READS = tuple(f"Read(**/{name})" for name in (
+    ".env", "*.env", ".envrc", ".env.local", ".env.*.local", ".env.dev", ".env.development",
+    ".env.test", ".env.staging", ".env.prod", ".env.production",
+))
+CLAUDE_CODE_DENIED = ",".join(("Bash", "WebFetch", "WebSearch", *CLAUDE_CODE_SECRET_READS))
 
 # Files that make an agent CLI load settings, hooks, plugins, agents or MCP servers from the
 # folder it works in. OpenCode auto-loads .opencode/plugins/*.js and Claude Code runs hooks

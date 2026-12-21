@@ -62,3 +62,4 @@ One line per decision. Newest last. "Assumed" means Claude applied a default and
 - 2026-12-21: His go ("ok do it") on review 10, run on Sonnet instead of Opus to save tokens.
 - 2026-12-21: His go on fixing all of review 10 (five findings), written by Claude since the pipeline has no builder path to itself.
 - 2026-12-21: His go ("ok, run final reviw now") on review 11 as the last one, scoped to the review 10 fixes, on Sonnet with no Opus confirmation; lows are recorded, not fixed. Result: stop rule met, the pipeline is frozen.
+- 2026-12-21: His go ("fix it") on denying .env reads to the Claude Code builder, found by doctor --live after the freeze.

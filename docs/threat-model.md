@@ -52,6 +52,8 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 
 ## Known gaps and accepted risks
 
+- Claude Code builder env files (review 12): reads are denied by a list of names (.env, *.env, .envrc and common .env.<stage> forms), not every .env*. Other names such as .env.bak stay readable; change runs never copy them, `pipeline fix` can. `pipeline fix` also follows symlinks when it copies a build folder.
+
 - Frozen 21 Dec 2026 with these lows open (review 11): tracked files under uploads/, upload/, logs/, media/ or instance/ reach the builder as in HEAD (uncommitted edits ignored, staged new files held back); a symlink loop with a dot name crashes a run; a config folder linked outside the repo can hang a run; data files copied from HEAD skip line-ending and LFS conversion; a parent folder's .claude linked into the repo is not protected.
 
 
@@ -164,3 +166,4 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 | 2026-12-21 | Review 8 fixes (9a1f617, 4d192e9) | Review 9: stop rule not met; 2 medium-low outside the residual (documented Claude Code hook forms still run builder files after apply; `pipeline apply` file list can be injected from patch text); hooks off on commit and push verified; no route to run code on the Mac during a run: docs/reviews/2026-12-21-attacker-review-9.md |
 | 2026-12-21 | Review 9 fixes: pipeline apply from the run record, fingerprint, git patch headers, auto-run command list (option A) | Review 10 (Sonnet): stop rule not met; 1 medium-low (`pipeline apply` does not list auto-run commands, report list has gaps), low: symlinked config targets, binary files dropped by apply, tracked data files with local contents. docs/reviews/2026-12-21-attacker-review-10.md |
 | 2026-12-21 | Review 10 fixes: apply lists auto-run commands, symlinked config targets protected, binary changes fail, tracked data files copied from HEAD | Review 11 (Sonnet, this commit only): stop rule met, 4 lows recorded as known gaps, pipeline frozen: docs/reviews/2026-12-21-attacker-review-11.md |
+| 2026-12-21 | doctor --live: the Claude Code builder read .env; deny rules added | Review 12 (Sonnet): nothing above low. Not yet confirmed by doctor --live on the Mac: docs/reviews/2026-12-21-attacker-review-12.md |
