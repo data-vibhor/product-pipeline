@@ -390,7 +390,8 @@ def test_template_tricks_fail_and_plain_templates_pass(tmp_path):
         "templates/b.mako": "<% import os %>\n",
     })
     risky = changeaudit.template_risks(before, work, ["templates/a.html", "templates/b.mako"])
-    assert len(risky) == 2 and "__globals__" in risky[0] and "import os" in risky[1]
+    files = {r.split("'")[1] for r in risky}
+    assert files == {"templates/a.html", "templates/b.mako"} and any("__globals__" in r for r in risky)
     assert not any("loop.cycle" in r for r in risky)
 
 
@@ -429,7 +430,7 @@ def test_template_escape_variants_from_review_6_are_flagged(tmp_path):
         "app/templates/req.html": "<p>{{ request.environ }}</p>",
     }
     before, work = two_trees(tmp_path, {}, payloads)
-    flagged = {r.split("':")[0].strip("'") for r in changeaudit.template_risks(before, work, list(payloads))}
+    flagged = {r.split("'")[1] for r in changeaudit.template_risks(before, work, list(payloads))}
     assert flagged == set(payloads)
     plain = {"app/templates/ok.html": "<p>{{ user.name }}</p>{% for i in items %}<li>{{ i.title }}</li>{% endfor %}"}
     b2, w2 = two_trees(tmp_path / "p", {}, plain)
@@ -493,3 +494,99 @@ def test_folder_allow_never_opens_protected_files_and_case_collisions_fail(tmp_p
 
 def test_blank_looking_characters_fail_in_names():
     assert len(change.unsafe_names(["app/routes\u2800.py", ".github/workflows/ci.yml\u3164"])) == 2
+
+
+
+# Review 7 (docs/reviews/2026-12-21-attacker-review-7.md)
+
+
+def test_imports_from_instruction_files_the_copy_drops_are_read_from_the_real_repo(tmp_path):
+    repo = tmp_path / "app"
+    (repo / ".claude").mkdir(parents=True)
+    (repo / "docs" / "ai").mkdir(parents=True)
+    (repo / ".claude" / "CLAUDE.md").write_text("Rules: @../docs/style.md\n")
+    (repo / "CLAUDE.local.md").write_text("Mine: @docs/local.md\n")
+    (repo / "docs" / "ai" / "guide.md").write_text("Guide: @../extra.md\n")
+    (repo / "CLAUDE.md").symlink_to("docs/ai/guide.md")
+    (repo / "notes.md").write_text("@\x00bad\n")
+    (repo / "AGENTS.md").write_text("Bad path @docs/\x00x.md\n")  # a NUL must not crash a run
+    found = changeaudit.instruction_imports(repo)
+    for path in ["docs/style.md", "docs/local.md", "docs/ai/guide.md", "docs/extra.md"]:
+        assert path in found, path
+
+
+def test_any_txt_named_by_ci_or_scripts_in_any_form_is_a_dependency_file(tmp_path):
+    root = tmp_path / "app"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / "tools").mkdir()
+    (root / ".github" / "workflows" / "ci.yml").write_text(
+        "steps:\n  - run: |\n      pip install \\\n        -r tests/ci-a.txt\n  - run: pip install -rtests/ci-b.txt\n"
+        "  - run: uv pip sync tests/ci-c.txt\n")
+    (root / "tools" / "ci.sh").write_text("pip install -r tests/ci-d.txt\n")
+    found = changeaudit.included_requirement_files(root)
+    for path in ["tests/ci-a.txt", "tests/ci-b.txt", "tests/ci-c.txt", "tests/ci-d.txt"]:
+        assert path in found, path
+
+
+def test_local_data_never_reaches_the_copy(tmp_path):
+    repo = tmp_path / "app"
+    (repo / "app").mkdir(parents=True)
+    (repo / "uploads").mkdir()
+    (repo / "app" / "main.py").write_text("x = 1\n")
+    (repo / "tavlo.db").write_text("rows")
+    (repo / "app.log").write_text("log")
+    (repo / "uploads" / "inv.jpg").write_bytes(b"jpg")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    copy_repo(repo, tmp_path / "copy")
+    assert sorted(p.relative_to(tmp_path / "copy").as_posix() for p in (tmp_path / "copy").rglob("*") if p.is_file()) == ["app/main.py"]
+    nogit = tmp_path / "nogit"
+    (nogit / "app").mkdir(parents=True)
+    (nogit / "app" / "main.py").write_text("x = 1\n")
+    (nogit / "data.sqlite3").write_text("rows")
+    held = copy_repo(nogit, tmp_path / "copy3")
+    assert held == ["data.sqlite3"] and not (tmp_path / "copy3" / "data.sqlite3").exists()
+
+
+def test_commit_hooks_are_reported_and_apply_commits_with_hooks_off(tmp_path):
+    repo = tmp_path / "app"
+    (repo / ".git" / "hooks").mkdir(parents=True)
+    (repo / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\npytest\n")
+    (repo / ".git" / "hooks" / "pre-push.sample").write_text("x")
+    (repo / ".pre-commit-config.yaml").write_text("repos: []\n")
+    assert changeaudit.hook_warnings(repo) == [".pre-commit-config.yaml", ".git/hooks/pre-commit"]
+    result = ChangeResult("r1", True, [Gate("tests", True)])
+    result.patch_path = tmp_path / "change.patch"
+    result.hooks = changeaudit.hook_warnings(repo)
+    report = change.render_report("req", "r1", result, "", [], repo)
+    assert "## Commit hooks in your repo" in report and "core.hooksPath=/dev/null commit" in report
+
+
+def test_folder_allow_does_not_open_dotfiles_or_tool_configs():
+    changed = ["app/.vscode/tasks.json", "app/.gitattributes", "app/vite.config.ts", "app/ruff.toml"]
+    assert [c for c in changed if change.needs_exact_allow(c)] == changed[:3]
+
+
+def test_ordinary_names_pass_and_tool_configs_by_name_fail():
+    ok = ["app/routes/tasks.py", "app/services/tasks.py", "static/utils/config.js", "static/config.json",
+          "app/utils/conf.py", "docs/migrations/guide.md", "app/py.typed"]
+    assert change.outside_app_paths(ok, change.APP_PATHS) == []
+    bad = ["static/karma.conf.js", "tests/wdio.conf.js", "static/webpack.config.babel.js", "static/gulpfile.babel.js",
+           "static/vitest.workspace.ts", "app/nodemon.json", "app/jupyter_server_config.py", "docs/conf.py",
+           "static/vite.config.ts"]
+    assert change.outside_app_paths(bad, change.APP_PATHS) == bad
+
+
+def test_template_split_and_unicode_escapes_are_flagged(tmp_path):
+    payloads = {
+        "templates/split.html": '{{ "}}" ~ cycler.__init__.__globals__.os.popen("id").read() }}',
+        "templates/u.html": '{{ cycler["\\U0000005f\\U0000005finit"] }}',
+        "templates/n.html": '{{ cycler["\\N{LOW LINE}\\N{LOW LINE}init"] }}',
+        "templates/r.html": '{{ ("XXinitXX"|replace("X","_")) }}',
+    }
+    before, work = two_trees(tmp_path, {}, payloads)
+    flagged = {r.split("'")[1] for r in changeaudit.template_risks(before, work, list(payloads))}
+    assert flagged == set(payloads)
+
+
+def test_invisible_joiners_fail_in_names():
+    assert change.unsafe_names(["app/routes\u034f.py", "app/a\ufe0f.py"]) != []

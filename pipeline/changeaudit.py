@@ -348,6 +348,15 @@ INSTALLER_FILES = (".github/**/*.yml", ".github/**/*.yaml", "Dockerfile*", "*.Do
                    "Procfile", "Makefile", "*.sh", "tox.ini", "noxfile.py", ".gitlab-ci.yml", "docker-compose*.yml")
 
 
+def _rel(root: Path, target: Path) -> str | None:
+    """target as a casefolded repo-relative path, or None if it is outside root or unreadable
+    (a NUL or other bad byte in a path must not crash a run: review 7)."""
+    try:
+        return target.resolve().relative_to(root.resolve()).as_posix().casefold()
+    except (ValueError, OSError):
+        return None
+
+
 def _include_target(raw: str) -> str:
     return raw.strip().strip("\"'")
 
@@ -363,20 +372,39 @@ def unresolved_includes(root: Path) -> list[str]:
     return out
 
 
+NAMED_REQ_RE = re.compile(r"[\w./${}-]*[\w-]\.(?:txt|in)\b")
+INSTALLER_NAMES = re.compile(
+    r"^(?:dockerfile.*|.*\.dockerfile|containerfile|render\.yaml|procfile|makefile|tox\.ini|noxfile\.py|justfile"
+    r"|docker-compose.*\.ya?ml|compose\.ya?ml|\.gitlab-ci\.yml|.*\.sh)$"
+)
+
+
+def _installer_files(root: Path) -> list[Path]:
+    out = []
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if SKIP_DIRS & set(rel.parts) or not path.is_file() or path.is_symlink():
+            continue
+        in_ci = rel.parts[0].casefold() in {".github", ".circleci", ".buildkite", ".gitlab"}
+        if in_ci or INSTALLER_NAMES.match(path.name.casefold()):
+            out.append(path)
+    return out
+
+
 def installer_targets(root: Path) -> set[str]:
-    """Requirement files that CI, Docker, Render or scripts install from directly."""
+    """Every .txt or .in file that CI, Docker, Render, a Makefile or any script names, in any
+    form (multi-line commands, -rFILE, uv pip sync, scripts in subfolders): a file an
+    installer may read is a dependency file (reviews 6 and 7)."""
     found: set[str] = set()
-    paths: set[Path] = set()
-    for pattern in INSTALLER_FILES:
-        paths.update(p for p in root.glob(pattern) if p.is_file() and not p.is_symlink())
-    for path in sorted(paths):
-        lines = [ln for ln in path.read_text(errors="ignore").split("\n") if INSTALL_LINE_RE.search(ln)]
-        for match in (m for ln in lines for m in INSTALL_ARG_RE.finditer(ln)):
-            target = (root / _include_target(match.group(1))).resolve()
-            try:
-                found.add(target.relative_to(root.resolve()).as_posix().casefold())
-            except ValueError:
-                continue
+    for path in _installer_files(root):
+        for match in NAMED_REQ_RE.finditer(path.read_text(errors="ignore")):
+            raw = match.group(0)
+            if raw.startswith(("-r", "-c")):
+                raw = raw[2:]  # -rFILE with no space
+            for base in (root, path.parent):
+                rel = _rel(root, base / _include_target(raw))
+                if rel:
+                    found.add(rel)
     return found
 
 
@@ -398,10 +426,9 @@ def included_requirement_files(root: Path) -> set[str]:
             match = INCLUDE_RE.match(line)
             if not match:
                 continue
-            target = (path.parent / _include_target(match.group(1))).resolve()
-            try:
-                rel = target.relative_to(root.resolve()).as_posix().casefold()
-            except ValueError:
+            target = path.parent / _include_target(match.group(1))
+            rel = _rel(root, target)
+            if rel is None:
                 continue
             if rel not in seen:
                 seen.add(rel)
@@ -439,34 +466,64 @@ INSTRUCTION_NAMES = {"claude.md", "claude.local.md", "agents.md", "gemini.md", "
 IMPORT_HOPS = 5  # Claude Code follows up to four hops; one more for safety
 
 
+def _instruction_files(root: Path) -> list[Path]:
+    out = []
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if SKIP_DIRS & set(rel.parts) or not (path.is_file() or path.is_symlink()):
+            continue
+        in_claude = ".claude" in {p.casefold() for p in rel.parts[:-1]} and path.suffix.casefold() == ".md"
+        if path.name.casefold() in INSTRUCTION_NAMES or in_claude:
+            out.append(path)
+    return out
+
+
 def instruction_imports(root: Path) -> set[str]:
     """Files that agent instruction files pull in with @path, followed transitively (Claude
-    Code loads them as part of CLAUDE.md), as casefolded repo-relative paths (reviews 5, 6).
-    A path is protected whether or not it exists yet."""
+    Code loads them as part of CLAUDE.md), as casefolded repo-relative paths (reviews 5-7).
+    Instruction files include .claude/**/*.md and CLAUDE.local.md; a symlinked instruction
+    file makes its target an instruction file. Run it on the real repo too, not only the
+    copy, since the copy drops .claude, gitignored files and links. Parse only. A path is
+    protected whether or not it exists yet."""
     found: set[str] = set()
-    root_resolved = root.resolve()
-    frontier = [p for p in sorted(root.rglob("*"))
-                if p.name.casefold() in INSTRUCTION_NAMES and p.is_file() and not p.is_symlink()]
+    frontier: list[Path] = []
+    for path in _instruction_files(root):
+        if not path.is_symlink():
+            frontier.append(path)
+            continue
+        # a symlinked instruction file: the file it points to is the real instruction file
+        rel = _rel(root, path)
+        if rel is None:
+            continue
+        found.add(rel)
+        try:
+            target = path.resolve()
+            if target.is_file():
+                found.add(rel)
+                frontier.append(target)
+        except (OSError, ValueError):
+            continue
     for _ in range(IMPORT_HOPS):
         nxt = []
         for path in frontier:
             try:
                 text = path.read_text(errors="ignore")
-            except OSError:
+            except (OSError, ValueError):
                 continue
             for match in IMPORT_RE.finditer(text):
                 raw = match.group(1).replace("\\ ", " ").rstrip(".,;:)]}>\"'")
-                if not raw or raw.startswith(("http", "//", "~")) or ("/" not in raw and "." not in raw):
-                    continue  # web links, home-folder imports (outside the repo) and bare words such as @here
-                target = (path.parent / raw).resolve()
-                try:
-                    rel = target.relative_to(root_resolved).as_posix().casefold()
-                except ValueError:
+                if not raw or raw.startswith(("http", "//", "~")) or "\x00" in raw:
+                    continue  # web links, home-folder imports (outside the repo)
+                rel = _rel(root, path.parent / raw)
+                if rel is None or rel in found:
                     continue
-                if rel not in found:
-                    found.add(rel)
+                found.add(rel)
+                target = path.parent / raw
+                try:
                     if target.is_file() and not target.is_symlink():
                         nxt.append(target)
+                except (OSError, ValueError):
+                    continue
         frontier = nxt
     return found
 
@@ -496,6 +553,14 @@ def _is_template(rel: str) -> bool:
     return low.endswith(TEMPLATE_SUFFIXES) or "templates" in low.split("/")[:-1]
 
 
+# Tricks with no use in a page at all, checked on every added line of a template file, not
+# only inside {{ }}: a "}}" inside a string ends the regex's expression early (review 7).
+TEMPLATE_STRONG_RE = re.compile(
+    r"__\w*__|\|\s*attr\b|\\x[0-9a-fA-F]{2}|\\u00|\\U000|\\N\{|\\[0-7]{3}|[\"']_[\"']\s*[*~]|~\s*[\"']_[\"']"
+    r"|\|\s*replace\([^)]*_|\.popen\b|\b(?:globals|builtins|subclasses|mro)\b"
+)
+
+
 def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
     """Added template expressions that use a known trick to reach Python internals, the
     shell or the app's config. Every file under a templates folder counts, whatever its
@@ -508,8 +573,38 @@ def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
         if not new.is_file():
             continue
         old_text = (before / rel).read_text(errors="ignore") if (before / rel).is_file() else ""
+        new_text = new.read_text(errors="ignore")
         old_exprs = set(_expressions(rel, old_text))
-        for expr in _expressions(rel, new.read_text(errors="ignore")):
+        for expr in _expressions(rel, new_text):
             if expr not in old_exprs and TEMPLATE_RISK_RE.search(expr):
                 out.append(f"{rel!r}: {expr[:80]!r}")
+        old_lines = set(old_text.split("\n"))
+        for n, line in enumerate(new_text.split("\n"), 1):
+            if line not in old_lines and TEMPLATE_STRONG_RE.search(line):
+                out.append(f"{rel!r} line {n}")
+    return list(dict.fromkeys(out))
+
+
+# Local data that never belongs in a builder's copy, tracked or not (review 7): databases,
+# logs, dumps and backups, and upload or log folders.
+DATA_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm", ".log", ".dump", ".bak", ".sql.gz")
+DATA_FOLDERS = {"uploads", "upload", "logs", "media", "instance"}
+
+
+def is_data_path(rel: str) -> bool:
+    parts = [p.casefold() for p in rel.split("/")]
+    return parts[-1].endswith(DATA_SUFFIXES) or bool(DATA_FOLDERS & set(parts[:-1]))
+
+
+def hook_warnings(repo: Path) -> list[str]:
+    """Commit hooks in the owner's real repo: they run on his git commit (review 7). Read only."""
+    out = []
+    for name in (".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".husky"):
+        if (repo / name).exists():
+            out.append(name)
+    hooks = repo / ".git" / "hooks"
+    try:
+        out += [f".git/hooks/{p.name}" for p in sorted(hooks.iterdir()) if p.is_file() and not p.name.endswith(".sample")]
+    except OSError:
+        pass
     return out

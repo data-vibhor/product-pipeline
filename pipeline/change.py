@@ -34,9 +34,11 @@ from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.changeaudit import (
     dependency_changes,
     hidden_characters,
+    hook_warnings,
     included_requirement_files,
     installer_lines,
     instruction_imports,
+    is_data_path,
     source_changes,
     template_risks,
     test_setup_changes,
@@ -142,6 +144,7 @@ class ChangeResult:
     lock_notes: str = ""
     dependencies: list[str] = field(default_factory=list)
     held_back: list[str] = field(default_factory=list)
+    hooks: list[str] = field(default_factory=list)
     test_setup: list[str] = field(default_factory=list)
     protected_diff: str = ""
     changed: list[str] = field(default_factory=list)
@@ -169,7 +172,7 @@ def copy_repo(repo: Path, dest: Path) -> list[str]:
         for rel in files:
             src = repo / rel
             parts = Path(rel).parts
-            skipped = any(
+            skipped = is_data_path(rel) or any(
                 is_secret_file(p) or is_agent_config(p) or p in SKIP_NAMES or p.endswith(".pyc") for p in parts
             )
             if skipped or not src.is_file() or any(_is_link(repo, parts[: i + 1]) for i in range(len(parts))):
@@ -221,6 +224,11 @@ def hold_back_secrets(root: Path) -> list[str]:
     held: list[str] = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
+            continue
+        if is_data_path(path.relative_to(root).as_posix()):
+            # local data (databases, logs, uploads): never sent to a builder's provider (review 7)
+            held.append(path.relative_to(root).as_posix())
+            path.unlink()
             continue
         # Large files are held back unread: too big to scan cheaply, and no builder needs them.
         if path.stat().st_size > HOLD_BACK_BYTES:
@@ -355,9 +363,12 @@ NOT_CONTENT_NAMES = {
 }
 ROOT_DOC_SUFFIXES = (".md",)
 # Files tools execute as config or build code by name, whatever folder they sit in (review 6).
+# Review 7: "config.js" or "tasks.py" alone are ordinary app files; a tool's config has the
+# tool's name in front ("vite.config.ts", "karma.conf.js").
 EXECUTED_BY_NAME = re.compile(
-    r"(?:^|.*\.)config\.(?:js|cjs|mjs|ts|cts|mts|json)$|^(?:conf|noxfile|setup|manage|sitecustomize|usercustomize"
-    r"|fabfile|dodo|tasks)\.py$|^(?:gulpfile|gruntfile)\.(?:js|cjs|mjs|ts)$|\.pth$"
+    r"^[\w-]+\.(?:config|conf)(?:\.[\w-]+)?\.(?:js|cjs|mjs|ts|cts|mts|json)$"
+    r"|^[\w-]+\.workspace\.(?:js|ts|json)$|^(?:noxfile|setup|manage|sitecustomize|usercustomize|fabfile|dodo)\.py$"
+    r"|^jupyter_\w+_config\.py$|^(?:gulpfile|gruntfile)(?:\.[\w-]+)?\.(?:js|cjs|mjs|ts)$|^nodemon\.json$|\.pth$"
 )
 
 
@@ -378,10 +389,12 @@ def outside_app_paths(changed: list[str], allowed: tuple[str, ...]) -> list[str]
         odd = low.startswith("/") or any(p in {"..", "."} or p.startswith(".") for p in parts)
         # any folder named migrations or alembic, at any depth: only migration scripts, never
         # env.py, ini or mako (they run on every alembic command and at deploy)
-        migration = bool({"migrations", "alembic"} & set(parts[:-1]))
+        migration = bool({"migrations", "alembic"} & set(parts[:-1])) and not low.startswith("docs/")
         suffixes = MIGRATION_SUFFIXES if migration else CONTENT_SUFFIXES
-        content = (low.startswith(prefixes) and name.endswith(suffixes) and name not in NOT_CONTENT_NAMES
-                   and not EXECUTED_BY_NAME.match(name) and not (migration and name == "env.py"))
+        sphinx = name == "conf.py" and bool({"docs", "doc"} & set(parts[:-1]))
+        content = (low.startswith(prefixes) and (name.endswith(suffixes) or name == "py.typed")
+                   and name not in NOT_CONTENT_NAMES and not EXECUTED_BY_NAME.match(name) and not sphinx
+                   and not (migration and name == "env.py"))
         if odd or not (content or root_doc):
             out.append(c)
     return out
@@ -397,7 +410,14 @@ def allowed_by_owner(changed: list[str], allow: tuple[str, ...], exact_only: boo
 
 
 # Characters that render as blank but are not whitespace (review 6), refused in file names.
-BLANK_LOOKING = set("\u2800\u3164\u115f\u1160\uffa0\u17b4\u17b5\u180e")
+BLANK_LOOKING = set("\u2800\u3164\u115f\u1160\uffa0\u17b4\u17b5\u180e\u034f\u180b\u180c\u180d\u061c") | {
+    chr(c) for c in range(0xFE00, 0xFE10)  # variation selectors (review 7: U+034F passed)
+}
+
+
+def needs_exact_allow(path: str) -> bool:
+    parts = path.casefold().split("/")
+    return any(p.startswith(".") for p in parts) or bool(EXECUTED_BY_NAME.match(parts[-1]))
 
 
 def case_collisions(before: Path, changed: list[str]) -> list[str]:
@@ -728,6 +748,10 @@ def render_report(
         # Written by the builder and never reviewed: shown fenced, as text, never as instructions.
         lines += ["", "## Builder notes (written by the builder model, untrusted: do not run anything from here)", "",
                   *fenced(notes.strip())]
+    if result.hooks:
+        lines += ["", "## Commit hooks in your repo", "",
+                  "These run on git commit and can run files this patch changed. Commit with hooks off (below):", ""]
+        lines += [f"- {one_line(h)}" for h in result.hooks]
     if result.ready and result.patch_path:
         patch, here = shlex.quote(str(Path(result.patch_path).resolve())), shlex.quote(str(repo))
         pipeline_dir = shlex.quote(str(Path(__file__).resolve().parent.parent))
@@ -745,7 +769,8 @@ def render_report(
             "- Do not run `uv sync`, `pip install`, alembic or the app itself on the Mac: each can run code from",
             "  the patch. CI and Render run it in their own machines after you push.",
             "",
-            "Then commit the changed files by name and push yourself. The pipeline never pushes.",
+            "Then commit the changed files by name with hooks off, so no hook runs builder files on the Mac:",
+            "`git -c core.hooksPath=/dev/null commit <files>`. Push yourself; the pipeline never pushes.",
         ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -845,13 +870,19 @@ def run_change(
     if bad_names:
         gates.append(Gate("safe file names", False, "Names with control or invisible characters: " + ", ".join(bad_names)))
     owner_ok = set(allowed_by_owner(changed, allow))
-    included = included_requirement_files(before) | instruction_imports(before)
+    # the real repo too (parse only): the copy drops .claude/, gitignored CLAUDE.local.md and
+    # symlinked instruction files, whose imports Claude Code still loads (review 7)
+    included = included_requirement_files(before) | instruction_imports(before) | instruction_imports(repo)
     unresolved = unresolved_includes(before)
     if unresolved:
         # an include the pipeline cannot follow could point at any .txt or .in file
         included |= {c.casefold() for c in changed if c.casefold().endswith((".txt", ".in"))}
     blocked = [c for c in changed if c in protected_changes(changed) or c.casefold() in included]
     owner_ok -= {b for b in blocked if b not in allowed_by_owner([b], allow, exact_only=True)}
+    # dotfiles and files tools run by name need their exact path too: --allow app/ must not
+    # open app/.vscode/tasks.json or app/vite.config.ts (review 7)
+    owner_ok -= {c for c in changed if needs_exact_allow(c) and c not in allowed_by_owner([c], allow, exact_only=True)}
+    result_hooks = hook_warnings(repo)
     collisions = case_collisions(before, changed)
     if collisions:
         gates.append(Gate("no case collisions", False, "Paths that differ only in letter case (one folder on the Mac, "
@@ -878,6 +909,7 @@ def run_change(
         gates.append(Gate(stopped_gate, False, stopped))
     result = ChangeResult(run_id, False, gates, changed=changed, lock_notes=lock_notes)
     result.held_back = held_back
+    result.hooks = result_hooks
     sources = source_changes(before, work)
     if sources and not allow_sources:
         # separate from --allow: a dependency bump names its files, but a change of where
