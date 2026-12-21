@@ -10,7 +10,7 @@ tests, installs or the app.
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404: fixed git argv only
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
