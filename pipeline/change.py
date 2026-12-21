@@ -32,6 +32,7 @@ from pipeline.build import (
 )
 from pipeline.builders import AllBuildersBlocked, Chain, ModelRunner, chain_from
 from pipeline.changeaudit import (
+    config_named_files,
     dependency_changes,
     hidden_characters,
     hook_warnings,
@@ -156,31 +157,43 @@ class ChangeResult:
 
 
 def copy_repo(repo: Path, dest: Path) -> list[str]:
-    """Copy for the builder. Returns files held back because their content looks like a secret.
+    """Copy for the builder. Returns files held back (local data, or content that looks like a key).
 
-    In a git repo only the files git would commit are copied (tracked, plus untracked files
-    not ignored), so gitignored local data (databases, logs, uploads, .coverage) never reaches
-    the builder or its provider (attacker review 2). Outside git the whole folder is copied.
-    Either way IGNORE drops secret-named files, agent config and every symlink, and every
-    copied file is then scanned for real key formats; a hit is removed.
+    In a git repo the copy is an allowlist (review 8): every committed file, plus untracked
+    files only when they are content files in the app folders. Local data the owner never
+    committed (dumps, exports, logs, uploads, PDFs) never reaches the builder or its provider.
+    Outside git the whole folder is copied. Either way secret-named files, agent config,
+    local data and every symlink are dropped, and every copied file is scanned for real key
+    formats; a hit is removed.
     """
-    files = git_files(repo)
-    if files is None:
+    listed = git_files(repo, split=True)
+    if listed is None:
         shutil.copytree(repo, dest, ignore=IGNORE, symlinks=True)
-    else:
-        dest.mkdir(parents=True, exist_ok=False)
-        for rel in files:
-            src = repo / rel
-            parts = Path(rel).parts
-            skipped = is_data_path(rel) or any(
-                is_secret_file(p) or is_agent_config(p) or p in SKIP_NAMES or p.endswith(".pyc") for p in parts
-            )
-            if skipped or not src.is_file() or any(_is_link(repo, parts[: i + 1]) for i in range(len(parts))):
-                continue
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target, follow_symlinks=False)
-    return hold_back_secrets(dest)
+        return hold_back_secrets(dest, data=True)
+    tracked, untracked = listed
+    dest.mkdir(parents=True, exist_ok=False)
+    held: list[str] = []
+    for rel in sorted(set(tracked) | set(untracked)):
+        src = repo / rel
+        parts = Path(rel).parts
+        if any(is_secret_file(p) or is_agent_config(p) or p in SKIP_NAMES or p.endswith(".pyc") for p in parts):
+            continue
+        if not src.is_file() or any(_is_link(repo, parts[: i + 1]) for i in range(len(parts))):
+            continue
+        new_local = rel in untracked and rel not in tracked
+        if is_data_path(rel, untracked=new_local) or (
+            new_local and (outside_app_paths([rel], APP_PATHS) or rel.casefold().endswith(UNTRACKED_DATA_SUFFIXES))
+        ):
+            held.append(rel)
+            continue
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target, follow_symlinks=False)
+    return held + hold_back_secrets(dest)
+
+
+# Content suffixes that, in a file the owner never committed, are more likely data than code.
+UNTRACKED_DATA_SUFFIXES = (".csv", ".sql")
 
 
 def _is_link(root: Path, parts: tuple[str, ...]) -> bool:
@@ -198,34 +211,38 @@ SAFE_GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GI
                 "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
 
 
-def git_files(repo: Path) -> list[str] | None:
-    """Files git would commit in repo, or None when repo is not a git work tree root."""
+def git_files(repo: Path, split: bool = False):
+    """Files git would commit in repo (tracked, plus untracked not ignored), or None when repo
+    is not a git work tree root. With split, (tracked, untracked) lists."""
     if not (repo / ".git").exists():
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | SAFE_GIT_ENV
-    proc = subprocess.run(  # nosec B603: fixed argv, settings above override the repo's config
-        [*SAFE_GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=repo, capture_output=True, env=env, timeout=120, stdin=subprocess.DEVNULL, check=False,
-    )
-    if proc.returncode != 0 and b"not a git repository" in proc.stderr:
-        return None  # a stray .git that is not a repo: copy the folder as for any non-git app
-    if proc.returncode != 0:
-        raise RuntimeError(f"git ls-files failed in {repo}: {proc.stderr.decode(errors='replace')[:300]}")
-    names = [n for n in proc.stdout.decode("utf-8", errors="surrogateescape").split("\0") if n]
-    return sorted(set(names))
+    found = []
+    for which in (["--cached"], ["--others", "--exclude-standard"]):
+        proc = subprocess.run(  # nosec B603: fixed argv, settings above override the repo's config
+            [*SAFE_GIT, "ls-files", "-z", *which],
+            cwd=repo, capture_output=True, env=env, timeout=120, stdin=subprocess.DEVNULL, check=False,
+        )
+        if proc.returncode != 0 and b"not a git repository" in proc.stderr:
+            return None  # a stray .git that is not a repo: copy the folder as for any non-git app
+        if proc.returncode != 0:
+            raise RuntimeError(f"git ls-files failed in {repo}: {proc.stderr.decode(errors='replace')[:300]}")
+        found.append(sorted({n for n in proc.stdout.decode("utf-8", errors="surrogateescape").split("\0") if n}))
+    tracked, untracked = found
+    return (tracked, untracked) if split else sorted(set(tracked) | set(untracked))
 
 
 HOLD_BACK_BYTES = 5_000_000
 
 
-def hold_back_secrets(root: Path) -> list[str]:
+def hold_back_secrets(root: Path, data: bool = False) -> list[str]:
     from pipeline.secscan import GENERIC, SECRET_PATTERNS
 
     held: list[str] = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        if is_data_path(path.relative_to(root).as_posix()):
+        if data and is_data_path(path.relative_to(root).as_posix()):
             # local data (databases, logs, uploads): never sent to a builder's provider (review 7)
             held.append(path.relative_to(root).as_posix())
             path.unlink()
@@ -411,8 +428,8 @@ def allowed_by_owner(changed: list[str], allow: tuple[str, ...], exact_only: boo
 
 # Characters that render as blank but are not whitespace (review 6), refused in file names.
 BLANK_LOOKING = set("\u2800\u3164\u115f\u1160\uffa0\u17b4\u17b5\u180e\u034f\u180b\u180c\u180d\u061c") | {
-    chr(c) for c in range(0xFE00, 0xFE10)  # variation selectors (review 7: U+034F passed)
-}
+    chr(c) for c in [*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0), *range(0xE0000, 0xE0080)]
+}  # variation selectors and tag characters (reviews 7 and 8)
 
 
 def needs_exact_allow(path: str) -> bool:
@@ -706,10 +723,17 @@ def render_report(
         lines += ["", "The reviewer found a major issue. Fix it first, or apply the patch yourself after checking it."]
     elif result.review_verdict == "block":
         lines += ["", "The reviewer found a critical issue."]
-    if result.held_back:
+    data = [f for f in result.held_back if is_data_path(f, untracked=True) or not f.endswith(CONTENT_SUFFIXES)
+            or f.casefold().endswith(UNTRACKED_DATA_SUFFIXES)]
+    keys = [f for f in result.held_back if f not in data]
+    if data:
+        lines += ["", "## Local data held back from the builder", "",
+                  "Data or files you never committed (databases, dumps, exports, logs, uploads). The builder never saw them:", ""]
+        lines += [f"- {one_line(f)}" for f in data]
+    if keys:
         lines += ["", "## Files held back from the builder", "",
                   "They look like they hold a key, so the builder never saw them. Move real keys out of the repo:", ""]
-        lines += [f"- {one_line(f)}" for f in result.held_back]
+        lines += [f"- {one_line(f)}" for f in keys]
     if result.lock_notes:
         lines += ["", "## Pinned files", "", "Regenerated by the pipeline with uv pip compile:", "", *fenced(result.lock_notes)]
     if result.dependencies:
@@ -750,27 +774,32 @@ def render_report(
                   *fenced(notes.strip())]
     if result.hooks:
         lines += ["", "## Commit hooks in your repo", "",
-                  "These run on git commit and can run files this patch changed. Commit with hooks off (below):", ""]
+                  ("These run on git commit or push and can run files this patch changed. Use `pipeline apply` "
+                   "(below), which commits and pushes with hooks off:"), ""]
         lines += [f"- {one_line(h)}" for h in result.hooks]
     if result.ready and result.patch_path:
-        patch, here = shlex.quote(str(Path(result.patch_path).resolve())), shlex.quote(str(repo))
         pipeline_dir = shlex.quote(str(Path(__file__).resolve().parent.parent))
+        here = shlex.quote(str(repo))
         lines += [
-            "", "## Apply", "", "```",
-            f"cd {here}",
-            f"git apply --check {patch} && git apply {patch}",
-            f"cd {pipeline_dir} && uv run python -m pipeline gates {here}",
+            "", "## Apply", "",
+            f"Read the diff first: {one_line(Path(result.patch_path).resolve())}",
+            "The patch is code from a builder model.",
+            "Then let the pipeline apply it: it runs git apply, git add of the changed files, commit and (with",
+            "--push) push, every step with git hooks off, so no hook in your repo runs a changed file.", "", "```",
+            f"cd {pipeline_dir}",
+            f"uv run python -m pipeline apply {shlex.quote(run_id)}          # git apply, add, commit: hooks off",
+            f"uv run python -m pipeline gates {here}   # optional: the checks again, in containers",
+            f"cd {here} && git -c core.hooksPath=/dev/null push --no-verify   # deploy when ready",
             "```", "",
-            "Read the diff before you apply it. The patch is code from a builder model, so until you have read it:",
+            f"Or apply, commit and push in one step: `uv run python -m pipeline apply {shlex.quote(run_id)} --push`.", "",
+            "Until you have read the diff:",
             "",
             "- Close the app's folder in your editor first, or turn off automatic test discovery (VS Code runs",
             "  conftest.py and test files as soon as they change).",
             "- Run tests only through `pipeline gates` (containers), never directly on the Mac.",
             "- Do not run `uv sync`, `pip install`, alembic or the app itself on the Mac: each can run code from",
             "  the patch. CI and Render run it in their own machines after you push.",
-            "",
-            "Then commit the changed files by name with hooks off, so no hook runs builder files on the Mac:",
-            "`git -c core.hooksPath=/dev/null commit <files>`. Push yourself; the pipeline never pushes.",
+            "- Do not commit or push by hand without hooks off: a hook would run.",
         ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -872,7 +901,8 @@ def run_change(
     owner_ok = set(allowed_by_owner(changed, allow))
     # the real repo too (parse only): the copy drops .claude/, gitignored CLAUDE.local.md and
     # symlinked instruction files, whose imports Claude Code still loads (review 7)
-    included = included_requirement_files(before) | instruction_imports(before) | instruction_imports(repo)
+    included = (included_requirement_files(before) | instruction_imports(before) | instruction_imports(repo)
+                | config_named_files(repo))
     unresolved = unresolved_includes(before)
     if unresolved:
         # an include the pipeline cannot follow could point at any .txt or .in file
@@ -978,6 +1008,7 @@ def run_change(
     result.report_path.write_text(render_report(request, run_id, result, notes, binary, repo, recorder.calls))
     (base / "result.json").write_text(json.dumps({
         "run_id": run_id,
+        "repo": str(Path(repo).resolve()),
         "ready": result.ready,
         "gates": {g.name: g.ok for g in gates},
         "review_verdict": result.review_verdict,

@@ -111,6 +111,11 @@ def main() -> None:
     us.add_argument("target", help="a usage.jsonl file or a run folder")
     ud = sub.add_parser("usage-days", help="model calls per day, across all runs and benchmark folders")
     ud.add_argument("folders", nargs="*", default=["runs", "bakeoff-results"])
+    apc = sub.add_parser("apply", help="apply a READY change to your repo and commit it, with git hooks off")
+    apc.add_argument("run", help="change run id (runs/<id>) or its folder")
+    apc.add_argument("--repo", help="the app repo (default: the one the change ran on)")
+    apc.add_argument("--push", action="store_true", help="also push, with hooks off")
+    apc.add_argument("--message", help="commit message (default: from the request)")
     gt = sub.add_parser("gates", help="run every change gate on a copy of an app, with no builder or model calls")
     gt.add_argument("app")
     dr = sub.add_parser("doctor", help="check tools, model names, keys and the bench venv before a long run")
@@ -219,6 +224,13 @@ def main() -> None:
         if not target.exists():
             target = st.run_dir(args.target)
         print(usage.render_table(usage.load_calls(target)))
+    elif args.cmd == "apply":
+        from pathlib import Path
+
+        from pipeline.applychange import apply_change
+
+        raise SystemExit(apply_change(args.run, repo=Path(args.repo) if args.repo else None, push=args.push,
+                                      message=args.message))
     elif args.cmd == "gates":
         from pathlib import Path
 

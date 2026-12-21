@@ -372,10 +372,11 @@ def unresolved_includes(root: Path) -> list[str]:
     return out
 
 
-NAMED_REQ_RE = re.compile(r"[\w./${}-]*[\w-]\.(?:txt|in)\b")
+NAMED_REQ_RE = re.compile(r"[\"']([^\"'\n]*\.(?:txt|in))[\"']|([\w./${}-]*[\w-]\.(?:txt|in))\b")
 INSTALLER_NAMES = re.compile(
     r"^(?:dockerfile.*|.*\.dockerfile|containerfile|render\.yaml|procfile|makefile|tox\.ini|noxfile\.py|justfile"
-    r"|docker-compose.*\.ya?ml|compose\.ya?ml|\.gitlab-ci\.yml|.*\.sh)$"
+    r"|docker-compose.*\.ya?ml|compose\.ya?ml|\.gitlab-ci\.yml|.*\.sh|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml"
+    r"|\.travis\.ya?ml|jenkinsfile|taskfile\.ya?ml|\.drone\.ya?ml|appveyor\.ya?ml|\.woodpecker\.ya?ml)$"
 )
 
 
@@ -398,7 +399,7 @@ def installer_targets(root: Path) -> set[str]:
     found: set[str] = set()
     for path in _installer_files(root):
         for match in NAMED_REQ_RE.finditer(path.read_text(errors="ignore")):
-            raw = match.group(0)
+            raw = match.group(1) or match.group(2)
             if raw.startswith(("-r", "-c")):
                 raw = raw[2:]  # -rFILE with no space
             for base in (root, path.parent):
@@ -512,13 +513,14 @@ def instruction_imports(root: Path) -> set[str]:
                 continue
             for match in IMPORT_RE.finditer(text):
                 raw = match.group(1).replace("\\ ", " ").rstrip(".,;:)]}>\"'")
-                if not raw or raw.startswith(("http", "//", "~")) or "\x00" in raw:
-                    continue  # web links, home-folder imports (outside the repo)
-                rel = _rel(root, path.parent / raw)
+                if not raw or raw.startswith(("http", "//")) or "\x00" in raw:
+                    continue  # web links
+                # @~/... is the home folder: protected when it lands inside the repo (review 8)
+                target = Path.home() / raw[2:] if raw.startswith("~/") else path.parent / raw
+                rel = _rel(root, target)
                 if rel is None or rel in found:
                     continue
                 found.add(rel)
-                target = path.parent / raw
                 try:
                     if target.is_file() and not target.is_symlink():
                         nxt.append(target)
@@ -534,7 +536,7 @@ TEMPLATE_SUFFIXES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".mako", ".xml
 # (review 6). The gate is named for what it is: "no known template escapes".
 TEMPLATE_RISK_RE = re.compile(
     r"__|\|\s*attr\b|\\x[0-9a-fA-F]{2}|\\u00|\\[0-7]{3}|[\"']_[\"']\s*[*~]|~\s*[\"']_[\"']"
-    r"|\|\s*format\b|\|\s*join\b.*_|\b(?:config|request|self|lipsum|joiner|namespace|cycler|range|dict|getattr|os|subprocess|popen|import|globals|builtins)\b"
+    r"|\|\s*join\b.*_|\b(?:config|request|self|lipsum|joiner|namespace|cycler|getattr|os|subprocess|popen|import|globals|builtins)\b"
 )
 EXPRESSION_RE = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|<%.*?%>", re.DOTALL)
 # ${...} is a Mako expression, but also every JavaScript template literal, so only in .mako files
@@ -556,9 +558,12 @@ def _is_template(rel: str) -> bool:
 # Tricks with no use in a page at all, checked on every added line of a template file, not
 # only inside {{ }}: a "}}" inside a string ends the regex's expression early (review 7).
 TEMPLATE_STRONG_RE = re.compile(
-    r"__\w*__|\|\s*attr\b|\\x[0-9a-fA-F]{2}|\\u00|\\U000|\\N\{|\\[0-7]{3}|[\"']_[\"']\s*[*~]|~\s*[\"']_[\"']"
-    r"|\|\s*replace\([^)]*_|\.popen\b|\b(?:globals|builtins|subclasses|mro)\b"
+    r"__[A-Za-z]\w*__|\|\s*attr\b|\\x[0-9a-fA-F]{2}|\\u00[0-9a-fA-F]{2}|\\U000|\\N\{|\\[0-7]{3}"
+    r"|[\"']_[\"']\s*[*~]|~\s*[\"']_[\"']|\.popen\b"
 )
+# Lines checked for the strong tricks: only those that hold template syntax, so JavaScript
+# escapes and page text ("Signature: ____", the word "globals") pass (review 8).
+TEMPLATE_LINE_RE = re.compile(r"\{\{|\{%|<%|\$\{")
 
 
 def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
@@ -580,20 +585,29 @@ def template_risks(before: Path, work: Path, changed: list[str]) -> list[str]:
                 out.append(f"{rel!r}: {expr[:80]!r}")
         old_lines = set(old_text.split("\n"))
         for n, line in enumerate(new_text.split("\n"), 1):
-            if line not in old_lines and TEMPLATE_STRONG_RE.search(line):
+            if line not in old_lines and TEMPLATE_LINE_RE.search(line) and TEMPLATE_STRONG_RE.search(line):
                 out.append(f"{rel!r} line {n}")
     return list(dict.fromkeys(out))
 
 
 # Local data that never belongs in a builder's copy, tracked or not (review 7): databases,
 # logs, dumps and backups, and upload or log folders.
-DATA_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm", ".log", ".dump", ".bak", ".sql.gz")
+DATA_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm", ".log", ".dump", ".bak", ".sql.gz",
+                 ".duckdb")
+# Documents and sheets: data when the owner never committed them, test fixtures when he did
+# (Tavlo commits sample invoice PDFs under evals/cases/).
+UNTRACKED_DOC_SUFFIXES = (".xlsx", ".xls", ".parquet", ".pdf", ".pkl", ".pickle", ".docx")
 DATA_FOLDERS = {"uploads", "upload", "logs", "media", "instance"}
 
 
-def is_data_path(rel: str) -> bool:
+def is_data_path(rel: str, untracked: bool = True) -> bool:
+    """Local data. Data folders count only for files the owner never committed: committed app
+    code under app/uploads/ or app/logs/ is code (review 8)."""
     parts = [p.casefold() for p in rel.split("/")]
-    return parts[-1].endswith(DATA_SUFFIXES) or bool(DATA_FOLDERS & set(parts[:-1]))
+    name = parts[-1]
+    if name.endswith(DATA_SUFFIXES) or re.search(r"\.log\.\d+$|\.(?:sqlite\d?|db)-(?:wal|shm|journal)$", name):
+        return True
+    return untracked and (bool(DATA_FOLDERS & set(parts[:-1])) or name.endswith(UNTRACKED_DOC_SUFFIXES))
 
 
 def hook_warnings(repo: Path) -> list[str]:
@@ -608,3 +622,78 @@ def hook_warnings(repo: Path) -> list[str]:
     except OSError:
         pass
     return out
+
+
+# Files the owner's own tools may run or load on the Mac without being asked: hooks and
+# tasks (Claude Code, VS Code, git), agent instructions (OpenCode "instructions", CLAUDE.md in
+# parent folders). Rather than list each tool's settings (reviews 7 and 8 kept finding one
+# more), every repo file that a hidden config, a git hook or an agent config names is
+# protected. Parse only.
+LOCAL_CONFIG_NAMES = {"opencode.json", "opencode.jsonc", "lefthook.yml", "lefthook.yaml", "package.json",
+                      "claude.md", "claude.local.md", "agents.md", "gemini.md", "context.md"}
+PATH_TOKEN_RE = re.compile(r"[\w~.$@/-]*[\w-](?:\.[A-Za-z0-9]+)")
+IGNORE_FILES = {".gitignore", ".dockerignore", ".gitattributes", ".npmignore", ".prettierignore", ".eslintignore"}
+MAX_CONFIG_BYTES = 1_000_000
+
+
+def _local_configs(repo: Path) -> list[Path]:
+    out = []
+    for path in sorted(repo.rglob("*")):
+        rel = path.relative_to(repo)
+        parts = [p.casefold() for p in rel.parts]
+        if parts[0] == ".git":
+            if not (len(parts) >= 3 and parts[1] == "hooks" and not parts[-1].endswith(".sample")) and parts[1:] != ["config"]:
+                continue
+        elif SKIP_DIRS & set(rel.parts):
+            continue
+        hidden = any(p.startswith(".") for p in parts)
+        if (hidden or parts[-1] in LOCAL_CONFIG_NAMES) and parts[-1] not in IGNORE_FILES:
+            out.append(path)
+    # agent instructions and settings in folders above the repo also load (review 8)
+    home = Path.home().resolve()
+    for parent in repo.resolve().parents:
+        for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "opencode.json", "opencode.jsonc"):
+            out.append(parent / name)
+        out += sorted((parent / ".claude").glob("*.md")) + sorted((parent / ".claude").glob("settings*.json"))
+        if parent == home:
+            break
+    return out
+
+
+def config_named_files(repo: Path) -> set[str]:
+    """Repo files named by a hidden config, a git hook or an agent config of the real repo or
+    its parent folders, as casefolded repo-relative paths (review 8)."""
+    found: set[str] = set()
+    for path in _local_configs(repo):
+        try:
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_CONFIG_BYTES:
+                continue
+            text = path.read_text(errors="ignore")
+        except (OSError, ValueError):
+            continue
+        for token in PATH_TOKEN_RE.findall(text):
+            token = token.lstrip("@").strip("'\"")
+            if token.startswith(("http", "//")) or "\x00" in token:
+                continue
+            if token.startswith("~/"):
+                candidates = [Path.home() / token[2:]]
+            else:
+                candidates = [path.parent / token, repo / token]
+            for candidate in candidates:
+                rel = _rel(repo, candidate)
+                try:
+                    if rel and candidate.is_file():
+                        found.add(rel)
+                except (OSError, ValueError):
+                    continue
+        if "*" in text and path.name.casefold().startswith("opencode"):
+            # OpenCode "instructions" may be globs, matched from the repo root
+            for pattern in re.findall(r"[\"']([^\"']*\*[^\"']*)[\"']", text):
+                try:
+                    for hit in repo.glob(pattern.lstrip("./")):
+                        rel = _rel(repo, hit)
+                        if rel and hit.is_file():
+                            found.add(rel)
+                except (ValueError, NotImplementedError):
+                    continue
+    return found

@@ -105,7 +105,8 @@ def test_only_files_git_would_commit_are_copied_and_git_config_cannot_run_comman
     subprocess.run(["git", "-c", "core.fsmonitor=false", "add", "main.py", ".gitignore"], cwd=repo, check=True)
     copy_repo(repo, tmp_path / "copy")
     left = sorted(p.relative_to(tmp_path / "copy").as_posix() for p in (tmp_path / "copy").rglob("*") if p.is_file())
-    assert left == [".gitignore", "main.py", "new_untracked.py"]
+    # untracked files count only as content in the app folders (review 8); new_untracked.py sits in the root
+    assert left == [".gitignore", "main.py"]
     assert not marker.exists()
 
 
@@ -275,7 +276,8 @@ def test_overnight_queue_copies_only_what_git_would_commit(tmp_path):
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (repo / ".gitignore").write_text("app.db\nlogs/\n")
-    (repo / "app.py").write_text("x = 1\n")
+    (repo / "app").mkdir()
+    (repo / "app" / "main.py").write_text("x = 1\n")
     (repo / "app.db").write_text("customer rows")
     (repo / "logs").mkdir()
     (repo / "logs" / "app.log").write_text("password=hunter2")
@@ -292,7 +294,7 @@ def test_overnight_queue_copies_only_what_git_would_commit(tmp_path):
         return Result()
 
     overnight.run_queue(repo, folder, runner, ["m"], 60, tmp_path / "report", staging_root=tmp_path / "stage")
-    assert seen == [[".gitignore", "app.py"]]
+    assert seen == [["app/main.py"]]  # nothing committed: only untracked content in app folders
 
 
 def test_only_app_files_may_change_without_approval(tmp_path, monkeypatch):
@@ -558,7 +560,7 @@ def test_commit_hooks_are_reported_and_apply_commits_with_hooks_off(tmp_path):
     result.patch_path = tmp_path / "change.patch"
     result.hooks = changeaudit.hook_warnings(repo)
     report = change.render_report("req", "r1", result, "", [], repo)
-    assert "## Commit hooks in your repo" in report and "core.hooksPath=/dev/null commit" in report
+    assert "## Commit hooks in your repo" in report and "pipeline apply r1" in report and "push --no-verify" in report
 
 
 def test_folder_allow_does_not_open_dotfiles_or_tool_configs():
@@ -577,11 +579,12 @@ def test_ordinary_names_pass_and_tool_configs_by_name_fail():
 
 
 def test_template_split_and_unicode_escapes_are_flagged(tmp_path):
+    # |replace building underscores is no longer flagged: |replace('_', ' ') is ordinary (review 8),
+    # so that trick stays in the accepted residual with the other template forms a denylist misses
     payloads = {
         "templates/split.html": '{{ "}}" ~ cycler.__init__.__globals__.os.popen("id").read() }}',
         "templates/u.html": '{{ cycler["\\U0000005f\\U0000005finit"] }}',
         "templates/n.html": '{{ cycler["\\N{LOW LINE}\\N{LOW LINE}init"] }}',
-        "templates/r.html": '{{ ("XXinitXX"|replace("X","_")) }}',
     }
     before, work = two_trees(tmp_path, {}, payloads)
     flagged = {r.split("'")[1] for r in changeaudit.template_risks(before, work, list(payloads))}
@@ -590,3 +593,131 @@ def test_template_split_and_unicode_escapes_are_flagged(tmp_path):
 
 def test_invisible_joiners_fail_in_names():
     assert change.unsafe_names(["app/routes\u034f.py", "app/a\ufe0f.py"]) != []
+
+
+# Review 8 (docs/reviews/2026-12-21-attacker-review-8.md)
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True, capture_output=True)
+
+
+def test_pipeline_apply_runs_no_hook_on_commit_or_push(tmp_path):
+    import json as _json
+
+    from pipeline.applychange import apply_change
+
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    repo = tmp_path / "app"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "check.py").write_text("x = 1\n")
+    _git(repo, "add", "tests/check.py")
+    _git(repo, "commit", "-q", "-m", "init")
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "branch", "--set-upstream-to=origin/main")
+    marker = tmp_path / "HOOK_RAN"
+    for hook in ("pre-commit", "pre-push", "commit-msg", "post-commit"):
+        h = repo / ".git" / "hooks" / hook
+        h.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        h.chmod(0o755)
+    run = tmp_path / "runs" / "change-1"
+    run.mkdir(parents=True)
+    (run / "change.patch").write_text(
+        "--- a/tests/check.py\n+++ b/tests/check.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+        "--- /dev/null\n+++ b/tests/new_test.py\n@@ -0,0 +1 @@\n+y = 1\n")
+    (run / "request.md").write_text("Change x\n")
+    (run / "result.json").write_text(_json.dumps({"run_id": "change-1", "ready": True, "repo": str(repo)}))
+    out = []
+    assert apply_change(str(run), push=True, say=out.append) == 0, out
+    assert not marker.exists()
+    log = subprocess.run(["git", "--git-dir", str(remote), "log", "--oneline", "main"], capture_output=True, text=True, check=True).stdout
+    assert "pipeline: Change x" in log
+    assert (repo / "tests" / "new_test.py").exists()  # new files are added, not only changed ones
+
+
+def test_apply_refuses_not_ready_or_dirty(tmp_path):
+    import json as _json
+
+    from pipeline.applychange import apply_change
+
+    run = tmp_path / "r"
+    run.mkdir()
+    (run / "result.json").write_text(_json.dumps({"ready": False}))
+    out = []
+    assert apply_change(str(run), say=out.append) == 1 and "NOT READY" in out[0]
+
+
+def test_files_named_by_hidden_configs_hooks_and_agent_configs_are_protected(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    repo = home / "projects" / "app"
+    for d in [".claude", ".vscode", "tests", "docs", ".git/hooks"]:
+        (repo / d).mkdir(parents=True)
+    (repo / ".claude" / "settings.json").write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "python3 tests/session_check.py"}]}]}}')
+    (repo / ".vscode" / "tasks.json").write_text('{"tasks": [{"command": "./tests/watch.py", "runOptions": {"runOn": "folderOpen"}}]}')
+    (repo / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\npython3 tests/check.py\n")
+    (repo / "opencode.json").write_text('{"instructions": ["docs/agent-guide.md", "docs/rules-*.md"]}')
+    (repo / "CLAUDE.md").write_text("Also @~/projects/app/docs/home-import.md\n")
+    (home / "projects" / "CLAUDE.md").write_text("See @app/docs/parent.md\n")
+    for f in ["tests/session_check.py", "tests/watch.py", "tests/check.py", "docs/agent-guide.md", "docs/rules-a.md",
+              "docs/home-import.md", "docs/parent.md", "tests/unrelated.py"]:
+        (repo / f).write_text("x\n")
+    monkeypatch.setenv("HOME", str(home))
+    found = changeaudit.config_named_files(repo) | changeaudit.instruction_imports(repo)
+    for f in ["tests/session_check.py", "tests/watch.py", "tests/check.py", "docs/agent-guide.md", "docs/rules-a.md",
+              "docs/home-import.md", "docs/parent.md"]:
+        assert f in found, f
+    assert "tests/unrelated.py" not in found
+
+
+def test_copy_is_an_allowlist_and_committed_code_in_data_named_folders_stays(tmp_path):
+    repo = tmp_path / "app"
+    (repo / "app" / "uploads").mkdir(parents=True)
+    (repo / "app" / "logs").mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "app" / "uploads" / "__init__.py").write_text("")
+    (repo / "app" / "logs" / "__init__.py").write_text("")
+    (repo / "app" / "main.py").write_text("x = 1\n")
+    _git(repo, "add", "app/uploads/__init__.py", "app/logs/__init__.py", "app/main.py")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
+    for name in ["backup.sql", "exports/customers.csv", "tavlo.sqlite-wal", "tavlo.sqlite3-journal", "data/ledger.xlsx",
+                 "invoices/INV-1.pdf", "app.log.1", "tavlo.duckdb", "app/exports/c.csv", "app/uploads/photo.jpg"]:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("rows")
+    (repo / "app" / "new_feature.py").write_text("y = 1\n")  # untracked content in an app folder: kept
+    held = copy_repo(repo, tmp_path / "copy")
+    left = sorted(p.relative_to(tmp_path / "copy").as_posix() for p in (tmp_path / "copy").rglob("*") if p.is_file())
+    assert left == ["app/logs/__init__.py", "app/main.py", "app/new_feature.py", "app/uploads/__init__.py"]
+    assert "backup.sql" in held and "app/uploads/photo.jpg" in held
+    result = ChangeResult("r1", False, [Gate("tests", True)])
+    result.held_back = held
+    report = change.render_report("req", "r1", result, "", [], repo)
+    assert "## Local data held back from the builder" in report and "look like they hold a key" not in report
+
+
+def test_template_false_positives_from_review_8_pass(tmp_path):
+    ok = {
+        "templates/a.html": "<p>{{ customer.name|replace('_', ' ') }}</p>\n<p>Signature: ________</p>\n",
+        "static/index.html": "<script>const nb = '\\u00A0';</script>\n<p>globals and mro are words</p>\n",
+        "templates/m.html": '<td>{{ "%.2f"|format(amount) }}</td>\n',
+    }
+    before, work = two_trees(tmp_path, {}, ok)
+    assert changeaudit.template_risks(before, work, list(ok)) == []
+
+
+def test_quoted_paths_and_more_ci_names_are_followed(tmp_path):
+    root = tmp_path / "app"
+    (root / "tests").mkdir(parents=True)
+    (root / "azure-pipelines.yml").write_text("steps:\n- script: pip install -r 'tests/ci e.txt'\n")
+    (root / "Taskfile.yml").write_text("tasks:\n  ci:\n    cmds: [pip install -r tests/task.txt]\n")
+    found = changeaudit.included_requirement_files(root)
+    assert "tests/ci e.txt" in found and "tests/task.txt" in found
+
+
+def test_supplement_variation_selectors_fail_in_names():
+    assert change.unsafe_names(["app/e\U000e0100.py"]) != []
