@@ -51,6 +51,8 @@ Updated with every security change. The independent attacker review (CLAUDE.md r
 
 ## Known gaps and accepted risks
 
+- Open after review 10, not yet fixed: the option A list is in the report only, not in `pipeline apply`, and misses some forms; a symlinked config's target is not protected; apply leaves out binary files and commits the rest; tracked data files are copied with their local contents. Statements below that say otherwise are wrong until these are fixed.
+
 - The owner's own global OpenCode plugins (`~/.config/opencode/plugins`) load in every builder run. Trusted as the owner's; doctor does not list them.
 - The builder can read every file in the copy and send it to its provider. Mitigated, not guaranteed: secret-named files and files with a real key format are held back, but a secret in an unknown format (a plain password in a config file) still reaches the builder.
 - Test results are produced by code the builder wrote. A change built to fake them (a conftest that forces a pass, app code that exits 0) beats the tests and no-tests-lost gates. They catch a model weakening tests, not a deliberate attacker; the reviewer and the owner's read of the diff are the defence there.
@@ -158,4 +160,4 @@ Builder notes are copied into `report.md`. They can contain text from an attacke
 | 2026-12-20 | Last batch (9be0e64) | Review 7: stop rule not met; 3 medium-low findings outside the residual (instruction files the copy drops, commit hooks, untracked local data), 6 low or informational; no route to run code on the Mac during a run; ordinary Tavlo work READY: docs/reviews/2026-12-21-attacker-review-7.md |
 | 2026-12-21 | Review 7 fixes (6ca350e) | Review 8: stop rule not met; 3 medium-low outside the residual (instructed push runs pre-push hooks, tool configs in the real repo that run repo files, OpenCode instructions and ~ imports); no route to run code on the Mac during a run: docs/reviews/2026-12-21-attacker-review-8.md |
 | 2026-12-21 | Review 8 fixes (9a1f617, 4d192e9) | Review 9: stop rule not met; 2 medium-low outside the residual (documented Claude Code hook forms still run builder files after apply; `pipeline apply` file list can be injected from patch text); hooks off on commit and push verified; no route to run code on the Mac during a run: docs/reviews/2026-12-21-attacker-review-9.md |
-| 2026-12-21 | Review 9 fixes: pipeline apply from the run record, fingerprint, git patch headers, auto-run command list (option A) | pending review 10 |
+| 2026-12-21 | Review 9 fixes: pipeline apply from the run record, fingerprint, git patch headers, auto-run command list (option A) | Review 10 (Sonnet): stop rule not met; 1 medium-low (`pipeline apply` does not list auto-run commands, report list has gaps), low: symlinked config targets, binary files dropped by apply, tracked data files with local contents. Not fixed yet: docs/reviews/2026-12-21-attacker-review-10.md |
