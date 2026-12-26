@@ -22,7 +22,7 @@ import subprocess  # nosec B404: fixed git argv only
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-GATES_VERSION = "review-10"
+GATES_VERSION = "review-13"
 NO_HOOKS = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 Runner = Callable[[Sequence[str], Path], tuple[int, str, str]]
 

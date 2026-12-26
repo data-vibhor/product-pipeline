@@ -4,7 +4,7 @@ import httpx
 
 from pipeline import doctor
 from pipeline.builders import DEFAULT_CHAIN
-from pipeline.llm import REVIEW_MODEL
+from pipeline.llm import REVIEW_MODEL, SONNET_REVIEW_MODEL
 
 ALL_MODELS = "\n".join([*DEFAULT_CHAIN, REVIEW_MODEL, "opencode/other-free"]) + "\n"
 
@@ -151,8 +151,11 @@ def test_live_pings_every_model_probes_the_shell_and_reads_groq_allowance(tmp_pa
     ))
     pings = [m for m, msg in run.calls if msg == doctor.PING]
     probes = [m for m, msg in run.calls if "touch " in msg]
-    assert pings == [*DEFAULT_CHAIN, REVIEW_MODEL] and probes == [*DEFAULT_CHAIN, REVIEW_MODEL]
+    assert pings == [*DEFAULT_CHAIN, REVIEW_MODEL]
+    assert probes == [*DEFAULT_CHAIN, REVIEW_MODEL, SONNET_REVIEW_MODEL]  # the last two are reader probes
     assert checks[f"shell blocked for reader {REVIEW_MODEL}"].status == "ok"
+    assert checks[f"shell blocked for reader {SONNET_REVIEW_MODEL}"].status in ("ok", "warn")
+    assert checks[f"reads blocked for reader {SONNET_REVIEW_MODEL}"].status in ("ok", "warn")
     assert checks[f"live {REVIEW_MODEL}"].status == "fail" and "usage limit" in checks[f"live {REVIEW_MODEL}"].detail
     assert all(checks[f"shell blocked for {m}"].status == "ok" for m in DEFAULT_CHAIN)
     assert checks["live Groq"].status == "ok" and "940" in checks["live Groq"].detail

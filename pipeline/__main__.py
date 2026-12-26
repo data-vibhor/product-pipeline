@@ -94,9 +94,12 @@ def main() -> None:
     ch.add_argument("--file", action="store_true", help="read the request from the file given")
     ch.add_argument(
         "--llm",
-        choices=["groq-muse", "groq", "muse", "ollama"],
-        default="groq-muse",
-        help="reviewer: groq-muse (Groq gpt-oss-120b, Muse Ember via OpenCode as fallback), groq, muse or ollama",
+        choices=["sonnet-groq-muse", "groq-muse", "groq", "muse", "ollama"],
+        default="sonnet-groq-muse",
+        help=(
+            "reviewer: sonnet-groq-muse (Claude Code Sonnet, then Groq gpt-oss-120b, then Muse Ember via OpenCode), "
+            "groq-muse (Groq, then Muse), groq, muse or ollama (default: sonnet-groq-muse)"
+        ),
     )
     ch.add_argument("--rounds", type=int, default=2, help="build and fix rounds")
     ch.add_argument("--no-review", action="store_true", help="skip the model review of the diff")
@@ -198,7 +201,7 @@ def main() -> None:
                 request,
                 llm=None if args.no_review else get_client(args.llm),
                 rounds=args.rounds,
-                builders=args.builders.split(",") if args.builders else None,
+                builders=[b.strip() for b in args.builders.split(",") if b.strip()] if args.builders else None,
                 allow=tuple(a for a in args.allow.split(",") if a.strip()),
                 allow_sources=args.allow_sources,
                 limits=Limits(max_calls=args.max_calls, max_tokens=args.max_tokens),
@@ -211,6 +214,8 @@ def main() -> None:
             print(f"  {'pass' if gate.ok else 'FAIL'}: {gate.name}")
         print(f"  review: {result.review_verdict}")
         print(f"  builders used: {', '.join(result.builders_used) or 'none'}")
+        if result.reviewed_by:
+            print(f"  reviewed by: {result.reviewed_by}" + (f" (skipped: {', '.join(result.reviewers_skipped)})" if result.reviewers_skipped else ""))
         for model, why in result.builders_blocked.items():
             print(f"  skipped: {model} ({why})")
         print(f"Report: {result.report_path}")

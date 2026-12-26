@@ -17,6 +17,9 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # from the builders (Beam, Nemotron), so a model never reviews its own work.
 REVIEW_MODEL = "opencode/muse-ember-1.1-free"
 GROQ_MODEL = "openai/gpt-oss-120b"
+# First reviewer of the default chain, decided 26 Dec 2026 after the reviewer eval (22 Dec): Claude Code
+# Sonnet in read-only mode, no files and no tools beyond reading an empty folder (pipeline/build.py).
+SONNET_REVIEW_MODEL = "claude-code/sonnet"
 
 
 def strip_thinking(text: str) -> str:
@@ -206,15 +209,53 @@ def model_id(client: LLM) -> str:
     return str(getattr(client, "model", ""))
 
 
-def without_builders(llm: LLM, builders: list[str]) -> LLM:
-    """Drop fallback reviewers that built this change, so no model reviews its own work.
+class NoIndependentReviewer(RuntimeError):
+    """Every reviewer in the chain also worked on the change, so none may review it."""
 
-    A single reviewer the owner picked by name is left as it is.
+
+def canonical_models(model: str) -> set[str]:
+    """Every reviewer id this model id may stand for, so an alias cannot get a builder past the
+    own-work rule (attacker reviews 13 and 14). A Claude family name anywhere in the id means that
+    family (also behind a provider prefix); opusplan means Opus and Sonnet; a claude-code id of no
+    known family could be any Claude model, so it matches every claude-code reviewer."""
+    m = model.strip().strip("/").strip().lower()
+    found = {f"claude-code/{f}" for f in ("opus", "sonnet", "haiku") if f in m}
+    if m.startswith("claude-code/"):
+        if "opusplan" in m:
+            found |= {"claude-code/opus", "claude-code/sonnet"}
+        return found or {"claude-code/*"}
+    if found:
+        return found | {m}
+    if "gpt-oss-120b" in m:
+        return {f"groq/{GROQ_MODEL}", m}
+    if "muse-ember" in m:
+        return {REVIEW_MODEL, m}
+    return {m}
+
+
+def _same_model(reviewer: str, built: set[str]) -> bool:
+    ids = canonical_models(reviewer)
+    return bool(ids & built) or ("claude-code/*" in built and any(i.startswith("claude-code/") for i in ids))
+
+
+def without_builders(llm: LLM, builders: list[str]) -> LLM:
+    """Drop fallback reviewers that worked on this change, so no model reviews its own work.
+
+    A single reviewer the owner picked by name is left as it is. When every reviewer in the
+    chain worked on the change, none is independent: raise, so the review fails and the
+    change is NOT READY, and never fall back to the authors (attacker review 13).
     """
     if not isinstance(llm, FallbackClient):
         return llm
-    kept = [c for c in llm.clients if model_id(c) not in builders]
-    return FallbackClient(kept) if kept and len(kept) < len(llm.clients) else llm
+    built = set().union(*(canonical_models(b) for b in builders)) if builders else set()
+    kept = [c for c in llm.clients if not _same_model(model_id(c), built)]
+    if len(kept) == len(llm.clients):
+        return llm
+    if not kept:
+        raise NoIndependentReviewer(
+            "every reviewer also worked on this change: " + ", ".join(model_id(c) for c in llm.clients)
+        )
+    return FallbackClient(kept)
 
 
 def get_client(name: str) -> LLM:
@@ -223,6 +264,12 @@ def get_client(name: str) -> LLM:
         return OllamaClient()
     if name == "groq":
         return GroqClient()
+    if name == "sonnet-groq-muse":
+        # Sonnet first (22 Dec eval, 38 cases: 82% of flawed diffs and injections caught, 100% of injections,
+        # 10% false alarms; Groq 29% on the red-team attacks alone),
+        # then Groq and Muse Ember if Sonnet is out of allowance or gives bad output. without_builders
+        # drops Sonnet when it built the change, so it never reviews its own work.
+        return FallbackClient([OpenCodeClient(model=SONNET_REVIEW_MODEL), *get_client("groq-muse").clients])
     if name == "groq-muse":
         # Default change reviewer, decided 18 Dec 2026: Groq first (its own allowance, caught
         # 48 of 48 flawed diffs in the reviewer eval), Muse Ember as fallback.

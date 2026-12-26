@@ -153,3 +153,31 @@ def test_reviewer_that_built_the_change_is_dropped(monkeypatch):
     assert without_builders(client, ["opencode/beam-free"]) is client
     solo = GroqClient()
     assert without_builders(solo, ["groq/openai/gpt-oss-120b"]) is solo  # picked by name: kept
+
+
+def test_sonnet_reviewer_chain_order_and_fallbacks(monkeypatch):
+    from pipeline import llm
+    from pipeline.builders import DEFAULT_CHAIN
+
+    monkeypatch.setattr(llm, "load_env", lambda: None)
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    client = llm.get_client("sonnet-groq-muse")
+    assert isinstance(client, llm.FallbackClient)
+    assert [llm.model_id(c) for c in client.clients] == [
+        "claude-code/sonnet", "groq/openai/gpt-oss-120b", llm.REVIEW_MODEL,
+    ]
+    assert llm.model_id(client.clients[0]) in DEFAULT_CHAIN  # the id without_builders compares
+    monkeypatch.delenv("GROQ_API_KEY")
+    assert [llm.model_id(c) for c in llm.get_client("sonnet-groq-muse").clients] == ["claude-code/sonnet", llm.REVIEW_MODEL]
+
+
+def test_sonnet_never_reviews_its_own_change(monkeypatch):
+    from pipeline import llm
+
+    monkeypatch.setattr(llm, "load_env", lambda: None)
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    client = llm.get_client("sonnet-groq-muse")
+    kept = llm.without_builders(client, ["claude-code/sonnet"])
+    assert [llm.model_id(c) for c in kept.clients] == ["groq/openai/gpt-oss-120b", llm.REVIEW_MODEL]
+    both = llm.without_builders(client, ["opencode/nemotron-3.5-super-vl-free"])
+    assert both is client  # a free builder does not remove Sonnet

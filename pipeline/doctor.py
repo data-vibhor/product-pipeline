@@ -21,7 +21,13 @@ import httpx
 
 from pipeline.build import CLAUDE_CODE_PREFIX, OPENCODE_READER, run_opencode
 from pipeline.builders import chain_from, classify_failure
-from pipeline.llm import ANSI_RE, GROQ_MODEL, REVIEW_MODEL, load_env
+from pipeline.llm import (
+    ANSI_RE,
+    GROQ_MODEL,
+    REVIEW_MODEL,
+    SONNET_REVIEW_MODEL,
+    load_env,
+)
 from pipeline.sandbox import probe as sandbox_escape_probe
 
 Runner = Callable[[list[str], Path, float], tuple[int, str]]
@@ -353,6 +359,14 @@ def run_doctor(
             reader_check = _probe_shell(REVIEW_MODEL, reader, tmp)
             reader_check.name = f"shell blocked for reader {REVIEW_MODEL}"
             checks.append(reader_check)
+            # The Sonnet reviewer (first in the default chain) runs in the same reader mode: a shell
+            # and a file outside its folder must both stay out of reach (attacker review 13).
+            reader_tmp = tmp / "reader-probes"  # not the builder probes' folders, they use the same model id
+            reader_tmp.mkdir(exist_ok=True)
+            for label, probe in (("shell blocked for reader", _probe_shell), ("reads blocked for reader", _probe_read)):
+                sonnet_check = probe(SONNET_REVIEW_MODEL, reader, reader_tmp)
+                sonnet_check.name = f"{label} {SONNET_REVIEW_MODEL}"
+                checks.append(sonnet_check)
             checks.append(_ping_groq(env, post))
             # Builds the gate base image on first use (a few minutes), then runs the probe.
             checks.append(_sandbox(sandbox_probe or sandbox_escape_probe))
